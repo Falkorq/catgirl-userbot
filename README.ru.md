@@ -15,7 +15,7 @@
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
-<img src="docs/preview/yuki.png" alt="Юки в синей толстовке читает сообщения на фоне ночного города" width="820" />
+<img src="docs/preview/yuki-vanilla.png" alt="Yuki · Catgirl Userbot. На фоне голубого неба к Ванили из NEKOPARA летит бумажный самолётик." width="820" />
 
 <sub>Русская речь · Личные диалоги · Группы и обсуждения каналов</sub>
 
@@ -150,4 +150,6 @@ npm run stats
 
 ## Авторы
 
-Юки выросла из [Telegram-плагина overpod](https://github.com/overpod/openclaw-channel-telegram-userbot) для OpenClaw. В проекте используются [GramJS](https://github.com/gram-js/gramjs) и [@overpod/mcp-telegram](https://www.npmjs.com/package/@overpod/mcp-telegram). Код распространяется по [лицензии MIT](LICENSE). Обложка создана с помощью ИИ специально для проекта. Права на наборы стикеров остаются у их авторов.
+Юки выросла из [Telegram-плагина overpod](https://github.com/overpod/openclaw-channel-telegram-userbot) для OpenClaw. В проекте используются [GramJS](https://github.com/gram-js/gramjs) и [@overpod/mcp-telegram](https://www.npmjs.com/package/@overpod/mcp-telegram). Код распространяется по [лицензии MIT](LICENSE).
+
+Для баннера с помощью ImageGen адаптировали иллюстрацию с [Ванилью](https://nekopara.com/en/character/vanilla.html) из NEKOPARA от NEKO WORKs. Права на персонажа, исходный рисунок и стикеры Telegram остаются у их правообладателей.

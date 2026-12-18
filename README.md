@@ -15,7 +15,7 @@ Yuki can remember who promised to finish a show, ask about it later, or let a si
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
-<img src="docs/preview/yuki.png" alt="Yuki in a blue hoodie reading her phone above a moonlit city" width="820" />
+<img src="docs/preview/yuki-vanilla.png" alt="Yuki · Catgirl Userbot. A paper plane flies toward Vanilla from NEKOPARA against a pale blue sky." width="820" />
 
 <sub>Russian-first dialogue · Direct messages · Groups and channel discussions</sub>
 
@@ -150,4 +150,6 @@ The first public snapshot passed **882 tests** across **80 test files** using No
 
 ## Credits
 
-Yuki is a derivative of [overpod's Telegram userbot channel](https://github.com/overpod/openclaw-channel-telegram-userbot) for OpenClaw. It uses [GramJS](https://github.com/gram-js/gramjs) and [@overpod/mcp-telegram](https://www.npmjs.com/package/@overpod/mcp-telegram). Code is released under the [MIT license](LICENSE). The cover is an original AI-generated illustration. Telegram sticker packs belong to their respective artists.
+Yuki is a derivative of [overpod's Telegram userbot channel](https://github.com/overpod/openclaw-channel-telegram-userbot) for OpenClaw. It uses [GramJS](https://github.com/gram-js/gramjs) and [@overpod/mcp-telegram](https://www.npmjs.com/package/@overpod/mcp-telegram). Code is released under the [MIT license](LICENSE).
+
+The banner was adapted with ImageGen from an illustration of [Vanilla](https://nekopara.com/en/character/vanilla.html) from NEKOPARA by NEKO WORKs. The character, original artwork and Telegram stickers belong to their respective rights holders.

@@ -1,0 +1,463 @@
+import { createHash, randomUUID } from "node:crypto"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { localHour } from "./character.js"
+import { isChatAllowed, isGroupSenderAllowed, type PluginConfig } from "./config.js"
+import type { Choice, Opening } from "./initiative-model.js"
+import {
+	interestSubject,
+	negativePreference,
+	type SocialContact,
+	sameSubject,
+} from "./social-memory.js"
+import type { NewsTopic, VerifiedNews } from "./yuki-news.js"
+
+const minute = 60_000,
+	hour = 60 * minute,
+	day = 24 * hour
+const hash = (...args: unknown[]) =>
+	createHash("sha256").update(JSON.stringify(args)).digest("hex").slice(0, 32)
+type Status = "pending" | "sent" | "unknown" | "failed" | "skipped"
+type Receipt = {
+	chat: string
+	at: number
+	reason: Opening["reason"]
+	key: string
+	status: Status
+	url?: string
+	fingerprint: string
+}
+type Ledger = {
+	version: 1
+	known: string[]
+	introduced: string[]
+	paused: string[]
+	last: Record<string, number>
+	seen: Record<string, number>
+	receipts: Receipt[]
+	searches: number[]
+	considered: Record<string, number>
+}
+export type Scope = { chatId: string; senderId: string; threadId?: number }
+type Target = Scope & { replyToId?: number }
+type Candidate = { target: Target; opening: Opening; key: string; score: number; topic?: NewsTopic }
+type Options = {
+	workspaceDir: string
+	accountId: string
+	config: PluginConfig
+	signal: AbortSignal
+	now?: () => Date
+	contacts: (now: Date) => SocialContact[]
+	isClear: (scope: Scope) => boolean
+	mood: (chatId: string, now: Date) => string
+	ownInterest?: (scope: Scope, now: Date) => string | undefined
+	newsTopic: (text: string) => NewsTopic | undefined
+	search: (topic: NewsTopic, usedUrls: string[], now: Date) => Promise<VerifiedNews | undefined>
+	decide: (opening: Opening) => Promise<Choice>
+	deliver: (
+		target: Target,
+		choice: Exclude<Choice, { kind: "silence" }>,
+		current: () => boolean,
+	) => Promise<Exclude<Status, "pending">>
+	onSent?: (target: Target, choice: Exclude<Choice, { kind: "silence" }>) => void
+	onError?: (phase: string) => void
+}
+export function autonomyAllowed(config: PluginConfig, { chatId, senderId }: Scope) {
+	const a = config.autonomy
+	return (
+		!!a?.enabled &&
+		a.chats.includes(chatId) &&
+		!a.disabledChats.includes(chatId) &&
+		!a.disabledUsers.includes(senderId) &&
+		isChatAllowed(config, chatId) &&
+		(chatId.startsWith("-")
+			? Object.hasOwn(config.groups, chatId) && isGroupSenderAllowed(config, chatId, senderId)
+			: chatId === senderId && config.allowFrom.includes(chatId))
+	)
+}
+export function initiativeCommand(text: string): "pause" | "resume" | undefined {
+	const t = text
+		.toLowerCase()
+		.trim()
+		.replace(/^юки[ ,!]+/u, "")
+		.replace(/[.! ]+$/u, "")
+	if (
+		/^(?:не пиши (?:мне )?(?:больше )?первой|не начинай (?:со мной )?разговор|отключи инициативу(?: в этом чате)?)$/u.test(
+			t,
+		)
+	)
+		return "pause"
+	if (/^(?:можешь (?:снова )?писать (?:мне )?первой|включи инициативу(?: в этом чате)?)$/u.test(t))
+		return "resume"
+	return
+}
+function validateLedger(data: Ledger): Ledger {
+	if (
+		data?.version !== 1 ||
+		![data.known, data.introduced, data.paused].every(
+			(a) => Array.isArray(a) && a.every((s) => typeof s === "string"),
+		) ||
+		![data.last, data.seen, data.considered].every(
+			(r) =>
+				r &&
+				typeof r === "object" &&
+				!Array.isArray(r) &&
+				Object.values(r).every(Number.isSafeInteger),
+		) ||
+		!Array.isArray(data.receipts) ||
+		!data.receipts.every(
+			(r) =>
+				r &&
+				Number.isSafeInteger(r.at) &&
+				typeof r.chat === "string" &&
+				typeof r.fingerprint === "string" &&
+				["sent", "pending", "skipped", "unknown", "failed"].includes(r.status),
+		) ||
+		!Array.isArray(data.searches) ||
+		!data.searches.every(Number.isSafeInteger)
+	)
+		throw new Error("Invalid autonomy ledger")
+	return data
+}
+const add = (list: string[], value: string) => {
+	if (!list.includes(value)) list.push(value)
+}
+const moscowDay = (at: number) => Math.floor((at + 3 * hour) / day)
+const awake = (now: Date) => localHour(now) >= 10 && localHour(now) < 23
+export async function openAutonomy(o: Options) {
+	const path = join(o.workspaceDir, ".yuki", "initiative", `delivery-${hash(o.accountId)}.json`)
+	let state: Ledger = {
+		version: 1,
+		known: [],
+		introduced: [],
+		paused: [],
+		last: {},
+		seen: {},
+		considered: {},
+		receipts: [],
+		searches: [],
+	}
+	try {
+		state = validateLedger(JSON.parse(await readFile(path, "utf8")))
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e
+	}
+	const now = () => o.now?.() ?? new Date()
+	const rev = new Map<string, number>()
+	let halted = false,
+		running: Promise<void> | undefined,
+		tail = Promise.resolve()
+	function save() {
+		const snapshot = JSON.stringify(state)
+		tail = tail.then(async () => {
+			await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+			const temp = `${path}.${randomUUID()}.tmp`
+			try {
+				await writeFile(temp, snapshot, { mode: 0o600 })
+				await rename(temp, path)
+			} finally {
+				await rm(temp, { force: true }).catch(() => {})
+			}
+		})
+		void tail.catch(() => {
+			if (!halted) o.onError?.("storage")
+			halted = true
+		})
+		return tail
+	}
+	function activity(chatId: string, at = now().getTime()) {
+		rev.set(chatId, (rev.get(chatId) ?? 0) + 1)
+		if (!o.config.autonomy.chats.includes(chatId)) return
+		if (!chatId.startsWith("-")) add(state.known, chatId)
+		const prev = state.last[chatId] ?? 0
+		state.last[chatId] = Math.max(prev, at)
+		if (
+			!prev ||
+			at - prev >= 5 * minute ||
+			state.receipts.some((r) => r.chat === chatId && r.at >= prev)
+		)
+			void save()
+	}
+	const person = (s: Scope) => hash(s.chatId, s.senderId)
+	function pause(s: Scope, value: boolean, wholeChat = false) {
+		const k = wholeChat ? s.chatId : person(s)
+		if (value) add(state.paused, k)
+		else state.paused = state.paused.filter((id) => id !== k)
+		activity(s.chatId)
+		return save()
+	}
+	function allowed(s: Scope) {
+		return (
+			!halted &&
+			!o.signal.aborted &&
+			autonomyAllowed(o.config, s) &&
+			!state.paused.includes(s.chatId) &&
+			!state.paused.includes(person(s)) &&
+			o.isClear(s)
+		)
+	}
+	function candidates(at: number, contacts: SocialContact[]) {
+		const today = moscowDay(at)
+		const charged = state.receipts.filter((r) => r.status !== "skipped" && r.status !== "failed")
+		const daily = charged.filter((r) => moscowDay(r.at) === today)
+		if (daily.length >= 4 || charged.some((r) => at - r.at < 90 * minute)) return []
+		const result: Candidate[] = []
+		for (const chatId of o.config.autonomy.chats) {
+			const group = chatId.startsWith("-")
+			const owner = chatId === o.config.prioritySenders?.owner
+			const history = charged.filter((r) => r.chat === chatId)
+			const latest = history.at(-1)
+			if (
+				daily.filter((r) => r.chat === chatId).length >= (owner ? 2 : 1) ||
+				at - (state.considered[chatId] ?? 0) < 3 * hour
+			)
+				continue
+			const others = contacts.filter(
+				(c) => c.chatId === chatId && (!group ? c.senderId === chatId : true),
+			)
+			const last = Math.max(state.last[chatId] ?? 0, ...others.map((c) => c.lastAt))
+			if (at - last < 60 * minute || (latest && (at - latest.at < 5 * hour || latest.at >= last)))
+				continue
+			if (!group && others.length === 0 && !state.known.includes(chatId)) {
+				const target = { chatId, senderId: chatId }
+				if (
+					!o.config.autonomy.introductions.includes(chatId) ||
+					state.introduced.includes(chatId) ||
+					!allowed(target)
+				)
+					continue
+				result.push({
+					target,
+					opening: { group: false, reason: "introduction", mood: "" },
+					key: hash(chatId, "intro"),
+					score: 35,
+				})
+				continue
+			}
+			for (const c of others) {
+				const target: Target = { chatId, senderId: c.senderId, threadId: c.threadId }
+				if (
+					c.blocked ||
+					!allowed(target) ||
+					c.lastAt > at ||
+					at - c.lastAt > (group ? 5 : 30) * day
+				)
+					continue
+				const mood = o.mood(chatId, new Date(at))
+				const hoursAway = Math.floor((at - c.lastAt) / hour)
+				const recent = c.notes.filter((n) => !n.historical && n.at <= at && at - n.at <= 30 * day)
+				// Compare old notes too, including notes saved before negative preferences
+				// were reconciled. newsTopic is a local, fixed catalogue, never a search.
+				const declined = c.notes
+					.filter((n) => (!n.historical && n.quiet) || negativePreference(n.text))
+					.map((n) => ({
+						...n,
+						topic: o.newsTopic(interestSubject(n.text))?.id,
+					}))
+				const muted = (text: string, when: number) =>
+					declined.some(
+						(n) =>
+							n.at >= when &&
+							(sameSubject(n.text, text) || (!!n.topic && n.topic === o.newsTopic(text)?.id)),
+					)
+				const note = [...recent]
+					.sort((a, b) => b.at - a.at)
+					.filter((n) => !n.quiet && !negativePreference(n.text) && !muted(n.text, n.at))
+					.find(
+						(n) =>
+							(n.kind === "plan" &&
+								at - n.at >= 4 * hour &&
+								at - n.at < 7 * day &&
+								(!group || n.messageId)) ||
+							(n.kind === "joke" && at - n.at > day && (!group || n.messageId)) ||
+							n.kind === "preference" ||
+							(n.kind === "fact" && !!o.newsTopic(n.text)),
+					)
+				// A refusal by itself should not trigger a random opening instead.
+				if (!note && (c.declinedAt === c.lastAt || declined.some((n) => n.at === c.lastAt)))
+					continue
+				const reason =
+					note?.kind === "plan"
+						? "plan"
+						: note?.kind === "joke"
+							? "joke"
+							: note
+								? "interest"
+								: !group && hoursAway >= 72
+									? "reunion"
+									: "own"
+				if (group && reason === "own" && at - last > day) continue
+				const interest = o.ownInterest?.(target, new Date(at))
+				const own = interest && !muted(interest, 0) ? interest : undefined
+				if (group && (reason === "plan" || reason === "joke")) target.replyToId = note?.messageId
+				const key = hash(
+					person(target),
+					target.threadId,
+					reason,
+					note?.text ?? Math.floor(at / (3 * day)),
+				)
+				if (history.some((r) => r.key === key) || state.seen[key]) {
+					if (hoursAway < 24 || state.seen[hash(chatId, "own", moscowDay(at))]) continue
+					if (!group && hoursAway < 72) continue
+					result.push({
+						target: { chatId, senderId: c.senderId, threadId: c.threadId },
+						key: hash(chatId, "own", moscowDay(at)),
+						score: 10,
+						opening: {
+							group,
+							reason: group ? "own" : "reunion",
+							hoursAway,
+							mood,
+							...(group && own ? { note: own } : {}),
+						},
+					})
+					continue
+				}
+				const subject =
+					note?.text ?? (reason === "own" ? (own ?? ["игры", "аниме", "музыка"][today % 3]) : "")
+				const topic = !note && muted(subject, 0) ? undefined : o.newsTopic(subject)
+				// Don't provide private notes for an address to the whole group.
+				const context =
+					reason === "own" && own
+						? own
+						: !group || target.replyToId
+							? note?.text.slice(0, 180)
+							: topic?.title
+				if (group && note && !context) continue
+				const score =
+					reason === "plan"
+						? 90
+						: reason === "joke"
+							? 70
+							: reason === "interest"
+								? 60
+								: reason === "reunion"
+									? 45
+									: 22
+				result.push({
+					target,
+					key,
+					topic,
+					score: score + (owner ? 5 : 0),
+					opening: { reason, group, note: context, hoursAway, mood },
+				})
+			}
+		}
+		return result.sort(
+			(a, b) =>
+				b.score - a.score ||
+				(state.considered[a.target.chatId] ?? 0) - (state.considered[b.target.chatId] ?? 0),
+		)
+	}
+	async function work() {
+		const date = now(),
+			at = date.getTime()
+		if (halted || o.signal.aborted || !o.config.autonomy.enabled || !awake(date)) return
+		state.receipts = state.receipts.filter((r) => at - r.at < 90 * day)
+		state.searches = state.searches.filter((t) => moscowDay(t) >= moscowDay(at))
+		for (const [k, v] of Object.entries(state.seen)) if (at - v >= 30 * day) delete state.seen[k]
+		const contacts = o.contacts(date)
+		const choice = candidates(at, contacts)[0]
+		if (!choice) return
+		const { target, opening, key } = choice
+		const chat = target.chatId,
+			revision = rev.get(chat)
+		const current = () => {
+			const date = now()
+			return (
+				rev.get(chat) === revision &&
+				allowed(target) &&
+				awake(date) &&
+				moscowDay(date.getTime()) === moscowDay(at) &&
+				date.getTime() - at < 2 * minute
+			)
+		}
+		state.considered[chat] = at
+		await save()
+		if (!current()) return
+		const search = o.config.backgroundSearch
+		const topic = choice.topic
+		if (
+			search.enabled &&
+			topic &&
+			(opening.reason === "interest" || opening.reason === "own") &&
+			state.searches.length < search.dailyLimit
+		) {
+			state.searches.push(at)
+			await save()
+			if (!current()) return
+			const used = state.receipts.flatMap((r) => (r.status !== "skipped" && r.url ? [r.url] : []))
+			const news = await o.search(topic, used, date)
+			if (!current()) return
+			if (news && !used.includes(news.url)) {
+				opening.reason = "news"
+				opening.news = news
+			}
+		}
+		const output = await o.decide(opening)
+		if (output.kind === "silence" || !current()) return
+		const fingerprint = hash(
+			output.kind === "text" ? output.text.toLowerCase().replace(/[\s\p{P}]+/gu, "") : output.emoji,
+		)
+		if (
+			state.receipts.some(
+				(r) => r.status !== "skipped" && r.fingerprint === fingerprint && at - r.at < 7 * day,
+			)
+		)
+			return
+		const receipt: Receipt = {
+			chat,
+			reason: opening.reason,
+			at,
+			key,
+			status: "pending",
+			url: opening.news?.url,
+			fingerprint,
+		}
+		state.receipts.push(receipt)
+		if (opening.reason === "introduction") add(state.introduced, chat)
+		state.seen[key] = at
+		// Commit before crossing the Telegram boundary. Pending is never replayed, even after a crash.
+		await save()
+		try {
+			receipt.status = current() ? await o.deliver(target, output, current) : "skipped"
+		} catch {
+			receipt.status = "unknown"
+		}
+		if (receipt.status === "skipped" || receipt.status === "failed") {
+			delete state.seen[key]
+			if (opening.reason === "introduction")
+				state.introduced = state.introduced.filter((id) => id !== chat)
+		}
+		await save()
+		if (receipt.status === "sent") o.onSent?.(target, output)
+		if (receipt.status === "unknown" || receipt.status === "failed") {
+			halted = true
+			o.onError?.(receipt.status)
+		}
+	}
+	function tick() {
+		if (!running)
+			running = work()
+				.catch(() => {
+					halted = true
+					o.onError?.("planner")
+				})
+				.finally(() => {
+					running = undefined
+				})
+		return running
+	}
+	return {
+		tick,
+		activity,
+		pause,
+		async flush() {
+			await running
+			await save()
+		},
+		isHalted: () => halted,
+		isRoomPaused: (chatId: string) => state.paused.includes(chatId),
+	}
+}
+export type Autonomy = Awaited<ReturnType<typeof openAutonomy>>

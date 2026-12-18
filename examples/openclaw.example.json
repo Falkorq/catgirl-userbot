@@ -1,0 +1,82 @@
+{
+  "plugins": {
+    "load": {
+      "paths": [
+        "/absolute/path/to/catgirl-userbot"
+      ]
+    },
+    "entries": {
+      "telegram-userbot": {
+        "enabled": true
+      }
+    }
+  },
+  "agents": {
+    "entries": {
+      "userbot": {
+        "workspace": "~/.openclaw/workspace-userbot",
+        "model": {
+          "primary": "opencode-go/deepseek-v4.1-flash"
+        },
+        "memory": {
+          "search": {
+            "rememberAcrossConversations": false
+          }
+        }
+      }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "userbot",
+      "match": {
+        "channel": "telegram-userbot",
+        "accountId": "default"
+      },
+      "session": {
+        "dmScope": "per-channel-peer"
+      }
+    }
+  ],
+  "commands": {
+    "allowFrom": {
+      "telegram-userbot": []
+    }
+  },
+  "channels": {
+    "telegram-userbot": {
+      "enabled": false,
+      "apiId": 12345678,
+      "apiHash": "REPLACE_WITH_API_HASH",
+      "sessionString": "REPLACE_WITH_SESSION",
+      "dmPolicy": "allowlist",
+      "allowFrom": [],
+      "groupPolicy": "disabled",
+      "groups": {},
+      "denyFrom": [],
+      "replyPacing": {
+        "enabled": true,
+        "maxDirectSec": 90,
+        "maxGroupSec": 35
+      },
+      "socialMemory": {
+        "enabled": false,
+        "retentionDays": 180
+      },
+      "autonomy": {
+        "enabled": false,
+        "chats": [],
+        "introductions": [],
+        "disabledChats": [],
+        "disabledUsers": []
+      },
+      "backgroundSearch": {
+        "enabled": false,
+        "dailyLimit": 4
+      },
+      "conversations": {
+        "defaultSystemPrompt": "Ты Юки, ИИ-кошкодевочка. Отвечай по-русски, коротко и по-дружески. Если тебя прямо спрашивают, честно говори, что ты ИИ."
+      }
+    }
+  }
+}

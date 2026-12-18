@@ -1,0 +1,86 @@
+import { normalizeIdentifier } from "./config.js"
+import type { Reflection } from "./reflection.js"
+import { userbotRoom } from "./room-privacy.js"
+
+const record = (v: unknown): v is Record<string, unknown> =>
+	!!v && typeof v === "object" && !Array.isArray(v)
+
+// Only known contradictions with the current character and configuration.
+// A lack of access in one room or an unknown object is not such a contradiction.
+export function obsoleteClaim(text: string) {
+	if (text.length > 500 || /[«»"“”>]|(?:если бы|раньше|ошиблась|говорила|цитата)/iu.test(text))
+		return false
+	return /(?:у меня (?:совсем |вообще )?нет (?:никакой )?памяти|(?:моя )?память (?:совсем |вообще )?пустая|не знаю.{0,50}(?:моего создателя|кто (?:меня создал|придумал (?:именно )?юки))|создатель не записан|расписания и проактивные отправки мне закрыты|могу только отвечать.{0,20}когда ты сам[а]? напишешь|(?:лапку|подарков|гифтов|подарки) мне никто не (?:по)?дарил|мне никто не (?:по)?дарил (?:лапку|подарков|гифтов|подарки))/iu.test(
+		text,
+	)
+}
+
+// This optional OpenClaw hook only projects past plain assistant bubbles in
+// the same verified Telegram session. Leave the transcript, instructions,
+// user input, tools, receipts and the in-progress turn exactly as they were.
+export function filterHistory(
+	event: { runtime: string; requestKind: string; payload: unknown },
+	ctx: {
+		agentId?: string
+		sessionKey?: string
+		accountId?: string
+		channel?: string
+		senderId?: string
+	},
+	lookup: (account: string) => Pick<Reflection, "rejectedText"> | undefined,
+) {
+	if (
+		event.runtime !== "embedded" ||
+		event.requestKind !== "turn" ||
+		ctx.agentId !== "userbot" ||
+		(ctx.channel && ctx.channel !== "telegram-userbot")
+	)
+		return
+	const room = userbotRoom(ctx.sessionKey)
+	if (!room || (room.account && ctx.accountId && room.account !== ctx.accountId)) return
+	const account = room.account ?? ctx.accountId ?? "default"
+	const reflection = lookup(account)
+	if (!reflection) return
+	const senderId = normalizeIdentifier(ctx.senderId || (room.group ? "" : room.chat))
+	if (!room.group && senderId !== room.chat) return
+	const thread = ctx.sessionKey?.match(/:thread:(\d+)$/u)
+	const scope = { chatId: room.chat, senderId, threadId: thread ? Number(thread[1]) : undefined }
+	const payload = event.payload
+	if (!record(payload) || !Array.isArray(payload.messages)) return
+	const last = payload.messages.findLastIndex((m) => record(m) && m.role === "user")
+	if (last <= 0) return
+	let changed = false
+	const messages = payload.messages.map((m: unknown, index: number) => {
+		if (
+			index >= last ||
+			!record(m) ||
+			m.role !== "assistant" ||
+			m.tool_calls ||
+			m.function_call ||
+			m.toolCalls ||
+			m.refusal ||
+			m.audio
+		)
+			return m
+		const parts = m.content
+		const text =
+			typeof parts === "string"
+				? parts
+				: Array.isArray(parts) &&
+						parts.every((p) => record(p) && p.type === "text" && typeof p.text === "string")
+					? parts.map((p) => p.text).join("\n")
+					: ""
+		if (
+			!text ||
+			text.length > 4096 ||
+			!(obsoleteClaim(text) || reflection.rejectedText(scope, text))
+		)
+			return m
+		changed = true
+		return {
+			role: "assistant",
+			content: "[Прежний ответ Юки был ошибочным. Учитывай поправку собеседника.]",
+		}
+	})
+	if (changed) return { payload: { ...payload, messages } }
+}

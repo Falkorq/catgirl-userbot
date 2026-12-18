@@ -1,0 +1,417 @@
+{
+  "id": "telegram-userbot",
+  "name": "Yuki · Catgirl Userbot",
+  "version": "0.4.0",
+  "description": "Connect your personal Telegram account to OpenClaw via MTProto.",
+  "channels": [
+    "telegram-userbot"
+  ],
+  "contracts": {
+    "tools": [
+      "telegram_userbot"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": true,
+    "properties": {
+      "enabled": {
+        "type": "boolean"
+      },
+      "apiId": {
+        "type": "number"
+      },
+      "apiHash": {
+        "type": "string",
+        "writeOnly": true
+      },
+      "sessionString": {
+        "type": "string",
+        "writeOnly": true
+      },
+      "allowFrom": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "denyFrom": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "dmPolicy": {
+        "type": "string",
+        "enum": [
+          "pairing",
+          "allowlist",
+          "open",
+          "disabled"
+        ]
+      },
+      "dm": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "groupPolicy": {
+        "type": "string",
+        "enum": [
+          "open",
+          "allowlist",
+          "disabled"
+        ]
+      },
+      "groupAllowFrom": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "mentionPatterns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "replyDelaySec": {
+        "type": "number"
+      },
+      "replyPacing": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxDirectSec": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120
+          },
+          "maxGroupSec": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120
+          }
+        }
+      },
+      "inboundDebounceMs": {
+        "type": "number"
+      },
+      "inboundAlbumDebounceMs": {
+        "type": "number"
+      },
+      "maxInboundMediaBytes": {
+        "type": "number"
+      },
+      "maxOutboundMediaBytes": {
+        "type": "number"
+      },
+      "mediaRetentionDays": {
+        "type": "number"
+      },
+      "connectionRetries": {
+        "type": "number"
+      },
+      "groups": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "conversations": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "accounts": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "autonomy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "chats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "introductions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabledChats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabledUsers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "socialMemory": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "retentionDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 180
+          }
+        }
+      },
+      "backgroundSearch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "dailyLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          }
+        }
+      },
+      "prioritySenders": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "reviewer": {
+            "type": "string"
+          },
+          "moderator": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "channelConfigs": {
+    "telegram-userbot": {
+      "label": "Telegram Userbot",
+      "description": "Connect your personal Telegram account to OpenClaw via MTProto.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "apiId": {
+            "type": "number"
+          },
+          "apiHash": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "sessionString": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "allowFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denyFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dmPolicy": {
+            "type": "string",
+            "enum": [
+              "pairing",
+              "allowlist",
+              "open",
+              "disabled"
+            ]
+          },
+          "dm": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "groupPolicy": {
+            "type": "string",
+            "enum": [
+              "open",
+              "allowlist",
+              "disabled"
+            ]
+          },
+          "groupAllowFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mentionPatterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "replyDelaySec": {
+            "type": "number"
+          },
+          "replyPacing": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "maxDirectSec": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 120
+              },
+              "maxGroupSec": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 120
+              }
+            }
+          },
+          "inboundDebounceMs": {
+            "type": "number"
+          },
+          "inboundAlbumDebounceMs": {
+            "type": "number"
+          },
+          "maxInboundMediaBytes": {
+            "type": "number"
+          },
+          "maxOutboundMediaBytes": {
+            "type": "number"
+          },
+          "mediaRetentionDays": {
+            "type": "number"
+          },
+          "connectionRetries": {
+            "type": "number"
+          },
+          "groups": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "conversations": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "accounts": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "autonomy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "chats": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "introductions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "disabledChats": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "disabledUsers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "socialMemory": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "retentionDays": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 180
+              }
+            }
+          },
+          "backgroundSearch": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "dailyLimit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4
+              }
+            }
+          },
+          "prioritySenders": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "owner": {
+                "type": "string"
+              },
+              "reviewer": {
+                "type": "string"
+              },
+              "moderator": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "uiHints": {
+        "apiHash": {
+          "label": "Telegram API hash",
+          "sensitive": true
+        },
+        "sessionString": {
+          "label": "Telegram session string",
+          "sensitive": true
+        }
+      }
+    }
+  }
+}

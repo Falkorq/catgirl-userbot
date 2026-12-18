@@ -1,0 +1,194 @@
+import assert from "node:assert/strict"
+import { it } from "node:test"
+import bigInt from "big-integer"
+import { Api, type TelegramClient } from "telegram"
+import { resolveConfig } from "../config.js"
+import { sendTextReply } from "../handler.js"
+import { createPostTurns, formatPost, postParts } from "../post-format.js"
+
+const original = "👥Персонаж:\n#Лиса | A\n👤Художник:\n#Artist\n\n⭐️Другие каналы: @SampleHub"
+const result = "👥Character:\n#Fox | A\n👤Artist:\n#Artist\n\n⭐️Other channels: @SampleHub"
+const request = "я тебе пришлю пост переведи его на английский и сохрани форматирование пожалуйста"
+const correction =
+	"Юки ты отправила 3 разными частями\nОтправь все 1 сообщением сохрани форматирование именно таким какое оно было в оригинальном посте"
+const span = (text: string) => ({ offset: original.indexOf(text), length: text.length })
+const entities = [
+	new Api.MessageEntityCustomEmoji({ ...span("👥"), documentId: bigInt(345) }),
+	new Api.MessageEntityBold(span("Персонаж:")),
+	new Api.MessageEntityBlockquote({ ...span("#Лиса | A"), collapsed: true }),
+	new Api.MessageEntityCustomEmoji({ ...span("👤"), documentId: bigInt(456) }),
+	new Api.MessageEntityBold(span("Художник:")),
+	new Api.MessageEntityBlockquote(span("#Artist")),
+	new Api.MessageEntityCustomEmoji({ ...span("⭐️"), documentId: bigInt(567) }),
+	new Api.MessageEntityBold(span("Другие каналы:")),
+]
+function message(text: string, id = 10) {
+	return new Api.Message({
+		id,
+		date: 1,
+		peerId: new Api.PeerUser({ userId: bigInt(7) }),
+		message: text,
+		entities: text === original ? entities : [],
+	})
+}
+const turn = (text: string) => ({
+	chatId: "7",
+	senderId: "7",
+	directed: true,
+	forget: false,
+	messages: [message(text)],
+})
+
+it("keeps the original icons, bold ranges, quotations and empty lines through both corrections", () => {
+	const track = createPostTurns()
+	assert.equal(track(turn(request))?.waiting, true)
+	for (const text of [
+		original,
+		correction,
+		"Юки отправь пост именно таким форматом каким бы отправил обычный человек",
+	]) {
+		const post = track(turn(text))
+		assert.ok(post?.source, text)
+		const parts = postParts(post, result.replace("\n\n", "\n").replace("⭐️", "⭐"))
+		assert.equal(parts.length, 1)
+		assert.equal(parts[0].text, result)
+		assert.deepEqual(
+			parts[0].entities.map((e) => result.slice(e.offset, e.offset + e.length)),
+			["👥", "Character:", "#Fox | A", "👤", "Artist:", "#Artist", "⭐️", "Other channels:"],
+		)
+		const quote = parts[0].entities[2]
+		assert.ok(quote instanceof Api.MessageEntityBlockquote && quote.collapsed)
+		const icon = parts[0].entities[6]
+		assert.ok(icon instanceof Api.MessageEntityCustomEmoji && icon.documentId.equals(bigInt(567)))
+		assert.notEqual(icon, entities[6])
+	}
+	assert.equal(entities[6].offset, original.indexOf("⭐️"))
+	assert.equal(track(turn("спасибо")), undefined)
+	assert.equal(track(turn(correction))?.source, undefined)
+})
+
+it("extracts inline material with the instruction at either end and handles a local reply", () => {
+	for (const text of [
+		"переведи на англ\n\nПривет\n\nМир",
+		"Привет\n\nМир\n\nИ это на англ переведи",
+	]) {
+		const post = createPostTurns()(turn(text))
+		assert.equal(post?.source?.text, "Привет\n\nМир")
+		assert.equal(formatPost(post!, "Hello\nWorld").text, "Hello\n\nWorld")
+	}
+	const track = createPostTurns()
+	const m = message("переведи")
+	m.replyTo = new Api.MessageReplyHeader({ replyToMsgId: 5 })
+	const query = { ...turn(""), messages: [m] }
+	assert.equal(track(query), undefined)
+	const parent = message(original, 5)
+	assert.equal(track({ ...query, parent })?.source?.text, original)
+	assert.equal(track({ ...query, chatId: "8", parent }), undefined)
+})
+
+it("scopes short-lived requests to an account, chat, user and topic and cancels them on withdrawal", () => {
+	let now = 0
+	const track = createPostTurns(() => now)
+	track(turn(request))
+	for (const patch of [{ chatId: "8" }, { threadId: 1 }, { senderId: "8" }])
+		assert.equal(track({ ...turn(original), ...patch }), undefined)
+	assert.equal(createPostTurns()(turn(original)), undefined)
+	assert.ok(track(turn(original))?.source)
+	assert.equal(track(turn("как дела")), undefined)
+	assert.equal(track(turn("так давай одним сообщением"))?.source, undefined)
+	track(turn(request))
+	track({ ...turn("забудь"), forget: true })
+	assert.equal(track(turn(original)), undefined)
+	track(turn(request))
+	now += 180_000
+	assert.equal(track(turn(original)), undefined)
+	track(turn(request))
+	track(turn(original))
+	now += 600_000
+	assert.equal(track(turn("отправь 1 сообщением"))?.source, undefined)
+})
+
+it("accepts a forwarded original only after a request and keeps commands out of subsequent turns", () => {
+	const track = createPostTurns()
+	const m = message(original)
+	m.fwdFrom = new Api.MessageFwdHeader({ date: 1 })
+	const forwarded = { ...turn(""), messages: [m] }
+	assert.equal(track(forwarded), undefined)
+	track(turn(request))
+	assert.equal(track(forwarded)?.source?.text, original)
+	assert.equal(track(turn("почему не удаляешь рекламу у меня в чате")), undefined)
+})
+
+it("does not copy a hidden link onto changed words, malformed spans or an unrelated layout", () => {
+	const source = {
+		text: "🤍Кот",
+		entities: [
+			new Api.MessageEntityTextUrl({ offset: 2, length: 3, url: "https://example.com" }),
+			new Api.MessageEntityBold({ offset: 1, length: 3 }),
+		],
+	}
+	assert.deepEqual(formatPost({ source, single: true }, "🤍Cat").entities, [])
+	assert.deepEqual(formatPost({ source, single: true }, "строка\nдругая").entities, [])
+	assert.ok(
+		formatPost({ source, single: true }, "🤍Кот").entities[0] instanceof Api.MessageEntityTextUrl,
+	)
+})
+
+it("preserves clickable hashtags and handles without linking an unrelated replacement", () => {
+	const source = {
+		text: "#Лис\n@Example",
+		entities: [
+			new Api.MessageEntityHashtag({ offset: 0, length: 4 }),
+			new Api.MessageEntityMention({ offset: 5, length: 8 }),
+		],
+	}
+	const kept = formatPost({ source, single: true }, "#LittleFox\n@Example")
+	assert.deepEqual(
+		kept.entities.map((e) => kept.text.slice(e.offset, e.offset + e.length)),
+		["#LittleFox", "@Example"],
+	)
+	assert.deepEqual(formatPost({ source, single: true }, "not a tag\n@SomeoneElse").entities, [])
+	assert.equal(createPostTurns()(turn("можно перевести деньги на карту?")), undefined)
+})
+
+it("honors the single-message limit and keeps a non-strict long translation complete", () => {
+	const full = "a".repeat(4096)
+	for (const text of [
+		"отправь 1 сообщением",
+		"одним сообщением пожалуйста",
+		"в одном сообщении",
+		"не разбивай",
+	]) {
+		const post = createPostTurns()(turn(text))
+		assert.ok(post?.single, text)
+		assert.equal(postParts(post, full)[0].text, full)
+		const long = postParts(post, `${full}b`)
+		assert.equal(long.length, 1)
+		assert.match(long[0].text, /не помещается/u)
+	}
+	const plain = postParts({ single: false }, `${full}b`)
+	assert.equal(plain.map((x) => x.text).join(""), `${full}b`)
+})
+
+it("bypasses normalization and Markdown down to GramJS without retrying an uncertain send", async () => {
+	const text = "**one**\n\n  two_with_underscores"
+	const calls: Record<string, unknown>[] = []
+	const client = {
+		sendMessage: async (_: unknown, opts: Record<string, unknown>) => {
+			calls.push(opts)
+			if (calls.length > 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 77 }
+		},
+	} as unknown as TelegramClient
+	const send = () =>
+		sendTextReply(client, resolveConfig({}), "7", text, {
+			applyDelay: false,
+			formattingEntities: [],
+		})
+	await send()
+	assert.equal(calls[0].message, text)
+	assert.equal(calls[0].parseMode, undefined)
+	assert.deepEqual(calls[0].formattingEntities, [])
+	await assert.rejects(send, /ENTITY_BOUNDS_INVALID/u)
+	assert.equal(calls.length, 2)
+})

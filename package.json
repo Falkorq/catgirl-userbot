@@ -1,0 +1,105 @@
+{
+  "name": "catgirl-userbot",
+  "version": "0.4.0",
+  "description": "Yuki, a self-hosted Telegram userbot for OpenClaw with conversation memory, stickers and scoped group moderation.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "auth": "npm run build && node dist/auth.js",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "prepack": "npm run build",
+    "test": "node --import tsx --test scripts/run-tests.mjs",
+    "typecheck": "tsc --noEmit",
+    "stats": "node scripts/stats.mjs"
+  },
+  "keywords": [
+    "openclaw",
+    "telegram",
+    "userbot",
+    "mtproto",
+    "gramjs",
+    "channel",
+    "plugin"
+  ],
+  "license": "MIT",
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md",
+    "LICENSE",
+    "README.ru.md",
+    "docs",
+    "examples",
+    "scripts/avatar-marker.py",
+    "scripts/badge-ref.png"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Falkorq/catgirl-userbot.git"
+  },
+  "author": "Yui (Falkorq)",
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "runtimeExtensions": [
+      "./dist/index.js"
+    ],
+    "channel": {
+      "id": "telegram-userbot",
+      "label": "Telegram Userbot",
+      "selectionLabel": "Telegram Userbot (MTProto)",
+      "detailLabel": "Telegram Userbot",
+      "docsPath": "/channels/telegram-userbot",
+      "docsLabel": "telegram-userbot",
+      "blurb": "Connect a personal Telegram account through MTProto instead of the Bot API.",
+      "markdownCapable": true,
+      "exposure": {
+        "configured": true,
+        "setup": false,
+        "docs": false
+      }
+    },
+    "install": {
+      "minHostVersion": ">=2026.12.10"
+    },
+    "compat": {
+      "pluginApi": ">=2026.12.10"
+    }
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.12.10"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@overpod/mcp-telegram": "1.49.0",
+    "big-integer": "^1.6.52",
+    "node-machine-id": "^1.1.12",
+    "parse5": "8.0.1",
+    "telegram": "^2.26.22",
+    "typebox": "^1.4.9"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.10",
+    "@types/node": "^26.6.12",
+    "openclaw": "2026.12.10",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.2"
+  },
+  "engines": {
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "private": true,
+  "contributors": [
+    "overpod"
+  ],
+  "homepage": "https://github.com/Falkorq/catgirl-userbot"
+}

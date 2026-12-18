@@ -1,0 +1,343 @@
+import { basename, extname } from "node:path"
+import { fileURLToPath } from "node:url"
+
+import type {
+	ChannelInboundMediaInput,
+	InboundMediaFacts,
+} from "openclaw/plugin-sdk/channel-inbound"
+import { Api } from "telegram"
+
+export const TELEGRAM_CAPTION_LIMIT = 1024
+export const TELEGRAM_TEXT_LIMIT = 4000
+
+export type MediaKind = NonNullable<InboundMediaFacts["kind"]>
+
+export interface MediaAttachment {
+	type: "photo" | "video" | "document" | "voice" | "audio" | "sticker" | "animation"
+	/** Telegram often encodes an animation as a silent video with both attributes. */
+	animation?: boolean
+	kind: MediaKind
+	/** File ID for downloads and diagnostics. */
+	fileId: string
+	/** Normalized MIME type. */
+	contentType: string
+	mimeType?: string
+	fileName?: string
+	fileSize?: number
+	duration?: number
+	durationMs?: number
+	width?: number
+	height?: number
+}
+
+function positiveInteger(value: unknown): number | undefined {
+	const parsed = typeof value === "number" ? value : Number(value)
+	return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : undefined
+}
+
+function photoFileSize(photo: Api.Photo): number | undefined {
+	let max = 0
+	for (const size of photo.sizes ?? []) {
+		if (size instanceof Api.PhotoSize) {
+			max = Math.max(max, positiveInteger(size.size) ?? 0)
+			continue
+		}
+		if (size instanceof Api.PhotoSizeProgressive) {
+			for (const progressive of size.sizes ?? []) {
+				max = Math.max(max, positiveInteger(progressive) ?? 0)
+			}
+		}
+	}
+	return max > 0 ? max : undefined
+}
+
+function photoDimensions(photo: Api.Photo): { width?: number; height?: number } {
+	let width: number | undefined
+	let height: number | undefined
+	let area = 0
+	for (const size of photo.sizes ?? []) {
+		if (size instanceof Api.PhotoSize) {
+			const current = (positiveInteger(size.w) ?? 0) * (positiveInteger(size.h) ?? 0)
+			if (current >= area) {
+				area = current
+				width = positiveInteger(size.w)
+				height = positiveInteger(size.h)
+			}
+		}
+	}
+	return { width, height }
+}
+
+function documentKind(type: MediaAttachment["type"]): MediaKind {
+	if (type === "photo") return "image"
+	if (type === "sticker") return "sticker"
+	if (type === "voice" || type === "audio") return "audio"
+	// Static photos work natively, but animated GIF/video attachments are not
+	// accepted by the Chat Completions multimodal renderer. Keep them as
+	// document attachments so the agent can download and inspect frames itself.
+	if (type === "video" || type === "animation") return "document"
+	return "document"
+}
+
+export function extractInboundMedia(message: Api.Message): MediaAttachment | undefined {
+	const media = message.media
+	if (!media) return undefined
+
+	if (media instanceof Api.MessageMediaPhoto && media.photo instanceof Api.Photo) {
+		const { width, height } = photoDimensions(media.photo)
+		return {
+			type: "photo",
+			kind: "image",
+			fileId: media.photo.id.toString(),
+			contentType: "image/jpeg",
+			mimeType: "image/jpeg",
+			fileName: `photo-${message.id}.jpg`,
+			fileSize: photoFileSize(media.photo),
+			width,
+			height,
+		}
+	}
+
+	if (media instanceof Api.MessageMediaDocument && media.document instanceof Api.Document) {
+		const doc = media.document
+		let type: MediaAttachment["type"] = "document"
+		let duration: number | undefined
+		let width: number | undefined
+		let height: number | undefined
+		let fileName: string | undefined
+		let sticker = false
+
+		for (const attribute of doc.attributes ?? []) {
+			if (attribute instanceof Api.DocumentAttributeVideo) {
+				type = "video"
+				duration = positiveInteger(attribute.duration)
+				width = positiveInteger(attribute.w)
+				height = positiveInteger(attribute.h)
+				continue
+			}
+			if (attribute instanceof Api.DocumentAttributeAudio) {
+				type = attribute.voice ? "voice" : "audio"
+				duration = positiveInteger(attribute.duration)
+				continue
+			}
+			if (attribute instanceof Api.DocumentAttributeSticker) {
+				sticker = true
+				continue
+			}
+			if (attribute instanceof Api.DocumentAttributeAnimated) {
+				type = type === "video" ? "video" : "animation"
+				continue
+			}
+			if (attribute instanceof Api.DocumentAttributeFilename) {
+				fileName = attribute.fileName
+			}
+		}
+
+		// Telegram may put video/animation attributes after the sticker flag.
+		// Neither the attribute order nor a pack's filename describes the picture.
+		if (sticker) {
+			type = "sticker"
+			fileName = undefined
+		}
+		const mimeType = doc.mimeType || undefined
+		const animation =
+			!sticker &&
+			(mimeType === "image/gif" ||
+				doc.attributes?.some((a) => a instanceof Api.DocumentAttributeAnimated))
+		const kind = documentKind(type)
+		const fallbackName =
+			fileName ||
+			(type === "voice"
+				? `voice-${message.id}.ogg`
+				: type === "sticker"
+					? mimeType === "application/x-tgsticker"
+						? `sticker-${message.id}.tgs`
+						: mimeType === "video/webm"
+							? `sticker-${message.id}.webm`
+							: `sticker-${message.id}.webp`
+					: type === "video"
+						? `video-${message.id}.mp4`
+						: `document-${message.id}.bin`)
+		const contentType =
+			mimeType ||
+			(type === "voice"
+				? "audio/ogg"
+				: type === "video"
+					? "video/mp4"
+					: type === "sticker"
+						? "image/webp"
+						: "application/octet-stream")
+
+		return {
+			type,
+			...(animation ? { animation: true } : {}),
+			kind,
+			fileId: doc.id.toString(),
+			contentType,
+			mimeType,
+			fileName: fallbackName,
+			fileSize: positiveInteger(doc.size),
+			duration,
+			durationMs: duration ? duration * 1000 : undefined,
+			width,
+			height,
+		}
+	}
+
+	return undefined
+}
+
+export function mediaFactInput(
+	attachment: MediaAttachment,
+	params: { path?: string; messageId: string },
+): ChannelInboundMediaInput {
+	return {
+		path: params.path,
+		contentType: attachment.contentType,
+		fileName: attachment.fileName,
+		kind: attachment.kind,
+		durationMs: attachment.durationMs,
+		width: attachment.width,
+		height: attachment.height,
+		messageId: params.messageId,
+	}
+}
+
+export async function buildInboundMediaFacts(
+	inputs: ChannelInboundMediaInput[],
+): Promise<InboundMediaFacts[]> {
+	const { toInboundMediaFacts } = await import("openclaw/plugin-sdk/channel-inbound")
+	return toInboundMediaFacts(inputs)
+}
+
+export function buildMediaDescription(media?: MediaAttachment): string | undefined {
+	if (!media) return undefined
+	if (media.type === "sticker") return "[sticker]"
+	if (media.animation) return "[GIF]"
+	const details = [
+		media.fileName,
+		typeof media.duration === "number" ? `${media.duration}s` : undefined,
+	].filter((value): value is string => Boolean(value))
+	if (media.fileName && details.length > 1) {
+		return `[${media.type}: ${details.join(", ")}]`
+	}
+	if (media.fileName) return `[${media.type}: ${media.fileName}]`
+	if (details.length > 0) return `[${media.type}, ${details.join(", ")}]`
+	return `[${media.type}]`
+}
+
+export function buildInboundBody(text: string, media: readonly MediaAttachment[]): string {
+	const descriptions = media
+		.map(buildMediaDescription)
+		.filter((value): value is string => Boolean(value))
+	const mediaDescription = descriptions.join(" ")
+	const trimmed = text.trim()
+	if (mediaDescription && trimmed) return `${mediaDescription} ${trimmed}`.trim()
+	return mediaDescription || trimmed
+}
+
+export function normalizeThreadId(value: string | number | null | undefined): number | undefined {
+	const parsed = typeof value === "number" ? value : Number(value)
+	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+function sanitizeFileName(value: string): string {
+	const cleaned = value
+		.replace(/\p{Cc}/gu, "")
+		.replace(/[\\/]/g, "_")
+		.replace(/^\.+/, "_")
+		.trim()
+	return cleaned.slice(0, 180) || "attachment"
+}
+
+const MIME_EXTENSIONS: Record<string, string> = {
+	"image/jpeg": ".jpg",
+	"image/png": ".png",
+	"image/gif": ".gif",
+	"image/webp": ".webp",
+	"audio/ogg": ".ogg",
+	"audio/mpeg": ".mp3",
+	"audio/mp4": ".m4a",
+	"video/mp4": ".mp4",
+	"application/pdf": ".pdf",
+	"application/zip": ".zip",
+}
+
+export function ensureFileExtension(fileName: string, contentType?: string): string {
+	const safe = sanitizeFileName(fileName)
+	if (extname(safe)) return safe
+	const extension = contentType ? MIME_EXTENSIONS[contentType] : undefined
+	return `${safe}${extension ?? ".bin"}`
+}
+
+/**
+ * Derives a safe filename from a URL pathname (never the raw string with query
+ * parameters) or a local path.
+ */
+export function resolveFileNameFromUrl(mediaUrl: string, fallback = "attachment"): string {
+	try {
+		if (/^file:\/\//i.test(mediaUrl)) {
+			return ensureFileExtension(basename(fileURLToPath(mediaUrl)) || fallback)
+		}
+		if (/^https?:\/\//i.test(mediaUrl)) {
+			const url = new URL(mediaUrl)
+			const fromPath = decodeURIComponent(basename(url.pathname))
+			return ensureFileExtension(fromPath || fallback)
+		}
+	} catch {}
+	const withoutQuery = mediaUrl.split(/[?#]/, 1)[0] ?? mediaUrl
+	return ensureFileExtension(basename(withoutQuery) || fallback)
+}
+
+function safeSlice(text: string, limit: number): string {
+	let end = Math.min(text.length, limit)
+	if (end < text.length && end > 0) {
+		const code = text.charCodeAt(end - 1)
+		if (code >= 0xd800 && code <= 0xdbff) end -= 1
+	}
+	return text.slice(0, end)
+}
+
+function findBreak(text: string, limit: number): number {
+	const window = text.slice(0, limit)
+	const newline = window.lastIndexOf("\n")
+	if (newline > limit * 0.5) return newline + 1
+	const space = window.lastIndexOf(" ")
+	if (space > limit * 0.5) return space + 1
+	return limit
+}
+
+/** Splits long text into Telegram-safe message chunks. */
+export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT): string[] {
+	const normalized = text.replace(/\r\n/g, "\n")
+	if (!normalized) return []
+	const chunks: string[] = []
+	let remaining = normalized
+	while (remaining.length > limit) {
+		let end = findBreak(remaining, limit)
+		if (end < remaining.length && end > 0) {
+			const code = remaining.charCodeAt(end - 1)
+			if (code >= 0xd800 && code <= 0xdbff) end -= 1
+		}
+		const chunk = remaining.slice(0, end).trimEnd()
+		if (chunk) chunks.push(chunk)
+		remaining = remaining.slice(end).trimStart()
+	}
+	if (remaining.trim()) chunks.push(remaining)
+	return chunks
+}
+
+/**
+ * Telegram captions are capped at 1024 characters. A longer answer is sent as
+ * the media caption only when it fits; otherwise the complete text is delivered
+ * as a separate message so nothing is silently truncated.
+ */
+export function splitCaption(
+	text: string | undefined,
+	limit = TELEGRAM_CAPTION_LIMIT,
+): { caption?: string; overflow?: string } {
+	const normalized = text?.trim()
+	if (!normalized) return {}
+	if (safeSlice(normalized, limit).length === normalized.length) return { caption: normalized }
+	return { overflow: normalized }
+}

@@ -1,0 +1,126 @@
+# Configuration guide · Настройка Юки
+
+[English README](../README.md) · [Русское описание](../README.ru.md) · [Starter configuration](../examples/openclaw.example.json)
+
+The examples below are **fragments**. Merge them into a local configuration. All IDs are illustrative. Start with one private test account. The installed plugin runs code on the gateway machine, so review the checkout before trusting its path.
+
+Все примеры ниже показывают **отдельные поля**. Впиши свои ID только в локальный конфиг и сохрани настройки других агентов. Плагин выполняется на машине шлюза. Перед подключением локального пути проверь исходники.
+
+## First connection
+
+| English | Русский |
+|---|---|
+| Use [your Telegram API credentials](https://core.telegram.org/api/obtaining_api_id). Use `npm run auth` on the target machine and keep its terminal private. | Получи [ключи приложения Telegram](https://core.telegram.org/api/obtaining_api_id). При запуске `npm run auth` на машине шлюза скрой экран и историю терминала от посторонних. |
+| Put the checkout path in `plugins.load.paths`. Backslashes in JSON strings must be doubled on Windows. The plugin ID is `telegram-userbot`. | Укажи путь к корню проекта в `plugins.load.paths`. В JSON под Windows удвой обратные слеши. ID плагина остаётся `telegram-userbot`. |
+| A local source may produce a provenance warning. Verify the absolute path and source before adding an allowlist entry. | Для локального кода OpenClaw может показать предупреждение об источнике. Проверь путь и содержимое перед добавлением в список разрешённых плагинов. |
+| Set `allowFrom` to the numeric sender ID of the person testing the DM. Use a second account to test denial. | В `allowFrom` впиши числовой ID того, кто будет писать Юки. С другого аккаунта проверь, что запрет работает. |
+| Keep the dedicated `userbot` agent, the channel binding and its `session.dmScope` together. Check the model and credentials on that agent. | Сохрани отдельного агента `userbot`, привязку канала и её `session.dmScope`. Проверь модель и доступ к ней именно у этого агента. |
+
+## One test group
+
+Merge these keys under `channels.telegram-userbot`. The sample lets one person address Yuki in one room by mention or reply. It explicitly disables moderation.
+
+Добавь поля в `channels.telegram-userbot`. В примере один человек может обратиться к Юки в одной группе по упоминанию или ответом. Модерация явно выключена.
+
+```json
+{
+  "groupPolicy": "allowlist",
+  "groups": {
+    "-1001234567890": {
+      "enabled": true,
+      "allowFrom": ["123456789"],
+      "requireMention": true,
+      "participation": "mention",
+      "replyToChannelComments": true,
+      "moderation": false
+    }
+  }
+}
+```
+
+| Mode | English | Русский |
+|---|---|---|
+| `mention` | Wait for a direct address or a reply. | Дождаться обращения или ответа на сообщение Юки. |
+| `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. |
+| `always` | Consider every admitted message. The agent can still choose silence. | Рассматривать все разрешённые сообщения. Юки всё ещё может промолчать. |
+
+## Memory and initiative
+
+Place the following under `channels.telegram-userbot` **after** testing a DM, replacing both IDs. Only opt in people who expect Yuki to contact them. A new contact needs a separate `introductions` entry to receive an initial greeting. Leave this list empty if you only want existing conversations.
+
+После проверки лички замени оба ID и добавь фрагмент в `channels.telegram-userbot`. Включай инициативу только для тех, кто ждёт сообщений Юки. Для знакомства с новым человеком нужен отдельный список `introductions`. Оставь его пустым, если нужны только текущие диалоги.
+
+```json
+{
+  "allowFrom": ["123456789"],
+  "socialMemory": { "enabled": true, "retentionDays": 90 },
+  "autonomy": {
+    "enabled": true,
+    "chats": ["123456789"],
+    "introductions": [],
+    "disabledChats": [],
+    "disabledUsers": []
+  },
+  "backgroundSearch": { "enabled": false, "dailyLimit": 2 }
+}
+```
+
+For the isolated model calls, the host must authorize the `userbot` agent and the expected direct provider. Merge the following fields under `plugins.entries.telegram-userbot`. This affects model access. The account tool has its own authorization.
+
+Для фоновых решений шлюз должен разрешать вызов модели от агента `userbot`. Добавь этот фрагмент в `plugins.entries.telegram-userbot`. Доступ к инструменту управления аккаунтом проверяется отдельно.
+
+```json
+{
+  "enabled": true,
+  "llm": {
+    "allowAgentIdOverride": true,
+    "allowedCompletionModels": ["opencode-go/deepseek-v4.1-flash"]
+  }
+}
+```
+
+- **Timing.** The account waits at least 90 minutes between starts, five hours in the same room and an hour after chat activity. A quiet day is valid. **Интервалы.** Между инициативами проходит минимум 90 минут на аккаунт и пять часов в том же чате. После активности в чате Юки ждёт хотя бы час.
+- **Model.** The [initiative](../src/initiative-model.ts), [game](../src/crocodile-game.ts), [post](../src/post-comment-model.ts) and [sticker](../src/sticker-tone.ts) modules check the direct provider and model ID. **Модель.** Замена провайдера может отключить эти функции даже при исправной обычной переписке.
+- **News.** To enable news, configure Brave in OpenClaw and opt in with `backgroundSearch.enabled`. Search topics are restricted to the [source catalogue](../src/yuki-news.ts). **Новости.** Подключи Brave в OpenClaw и включи `backgroundSearch.enabled`. Поиск работает только с темами из каталога.
+- **Storage.** Keep `.yuki/`, agent databases, downloads and transcripts private. Model providers can receive the context of a request. **Данные.** Файлы `.yuki/`, базы агента, загрузки и историю держи вне Git. При использовании внешней модели контекст запроса передаётся её провайдеру.
+
+## Moderation
+
+**Set `moderation: false` explicitly on any group that should only chat.** In an admitted room, omitting this field can allow moderation. Check the account's Telegram rights and audit both `commands.allowFrom["telegram-userbot"]` and matching entries in `commands.ownerAllowFrom`. Never grant command access with a wildcard.
+
+**Явно укажи `moderation: false` в каждой группе, где Юки должна только общаться.** Если пропустить это поле, в разрешённой группе может работать модерация. Проверь права самого аккаунта и оба списка команд. Не выдавай доступ к командам через `*`.
+
+| Reply command | Action | Действие |
+|---|---|---|
+| `/warn` · `/unwarn` | Record or remove a warning | Выдать или убрать предупреждение |
+| `/mute 2h` · `/unmute` | Restrict or restore posting | Ограничить или вернуть возможность писать |
+| `/ban` · `/unban` | Ban or lift a ban | Забанить или снять бан |
+| `/d` | Delete the replied-to message | Удалить сообщение по реплаю |
+| `/dwarn` · `/dmute 2h` · `/dban` | Combine deletion with the chosen action | Удалить сообщение и применить выбранную меру |
+| `/who` · `/history` | Inspect the target or its moderation history | Узнать участника или посмотреть историю мер |
+
+**Optional policies for an exact group**
+
+- `deleteAdminBotByReply` allows a narrow exception for an authorized direct reply to an admin bot's message. It does not authorize a ban. / Разрешает удалить конкретное сообщение бота-админа по прямому реплаю доверенного участника.
+- `cleanSpamAfterBan` cleans up verified spam after a confirmed ban. / Убирает подтверждённый спам после состоявшегося бана.
+- `banMarkedPersonalChannel` can ban an otherwise ordinary commenter for an explicit adult marker in their linked channel title, bio or avatar. It requires `replyToChannelComments`, cleanup and explicit moderation. False positives are possible. Test in isolation. / Может привести к бану даже за обычный комментарий из-за явной отметки 18+ в названии привязанного канала, описании или на аватаре. Требует режима ответов на комментарии, включённой модерации и очистки. Возможны ложные срабатывания.
+- The optional [avatar worker](../scripts/avatar-marker.py) expects Python 3, Pillow, NumPy, OpenCV and Tesseract with English data on PATH. Set `YUKI_AVATAR_PYTHON` to the interpreter and `YUKI_AVATAR_MARKER` to the script if needed. Keep `badge-ref.png` beside the script. / Для локальной проверки аватара нужны Python 3, Pillow, NumPy, OpenCV и Tesseract с английским словарём в PATH. При ошибке проверки результат считается неизвестным.
+
+## Channel discussions
+
+To reply to people, enable `replyToChannelComments` for the discussion group. To comment on new posts as well, enable memory and autonomy, add the **group** to `autonomy.chats` and set `autoCommentChannelId` to the linked broadcast ID and `autoCommentFrom` to the activation time in Unix seconds. Verify the link with Telegram first. Posts by any channel administrator can qualify. Albums receive at most one automatic reply.
+
+Для ответа участникам включи `replyToChannelComments` в настройках группы обсуждений. Для самостоятельных комментариев под постами включи память и инициативу. Добавь **группу** в `autonomy.chats`, в её настройках укажи ID канала в `autoCommentChannelId` и время активации в секундах Unix в `autoCommentFrom`. Плагин сверяет привязку через Telegram. Учитываются публикации любого администратора канала. На альбом приходится максимум один автоматический комментарий.
+
+## Troubleshooting
+
+| Symptom · Проблема | Check · Что проверить |
+|---|---|
+| Missing plugin · Плагин не найден | `npm run build` → `plugins.load.paths` → `openclaw plugins inspect telegram-userbot` |
+| No reply · Нет ответа | `enabled` → `allowFrom` / `denyFrom` → `bindings` → model access / доступ к модели |
+| No initiative · Не пишет первой | `socialMemory` → `autonomy.chats` → exact model / точная модель → time and cooldown / время и паузы |
+| Missing tools · Нет инструментов | Agent tool policy / политика агента → `telegram_userbot` → authorized DM / права в личке |
+
+To stop the channel, set `channels.telegram-userbot.enabled` to `false` and restart the gateway. If a session is exposed, terminate it in Telegram's device settings and create a fresh session.
+
+Чтобы остановить канал, поставь `channels.telegram-userbot.enabled` в `false` и перезапусти шлюз. При утечке заверши сессию в настройках устройств Telegram и создай новую.

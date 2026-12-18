@@ -3,9 +3,11 @@ import { it } from "node:test"
 import {
 	casualReply,
 	chatStylePrompt,
+	conversationRhythm,
 	createCreatorQuestions,
 	skipGroupFiller,
 } from "../chat-style.js"
+import { obsoleteClaim } from "../history-filter.js"
 import { parseChoice } from "../initiative-model.js"
 import {
 	createDefaultYukiState,
@@ -13,6 +15,60 @@ import {
 	formatStateSummary,
 	recordInboundMessage,
 } from "../state.js"
+
+it("keeps a ping separate from a past topic, and a sticker separate from a request", () => {
+	const call = { text: "юки?", recent: [], directed: true, plain: true, reactionOnly: false }
+	assert.match(conversationRhythm(call)!, /дождись продолжения/u)
+	assert.equal(conversationRhythm({ ...call, text: "юки что было дальше?" }), undefined)
+	assert.equal(conversationRhythm({ ...call, plain: false }), undefined)
+	assert.match(
+		conversationRhythm({ ...call, plain: false, reactionOnly: true })!,
+		/Не требуй ответа/u,
+	)
+	assert.match(
+		conversationRhythm({ ...call, text: "я ещё не смотрел второй сезон" })!,
+		/Не раскрывай/u,
+	)
+})
+it("nudges only repeated commentary in the current room, without putting user text in the prompt", () => {
+	const input = {
+		text: "я потом гляну",
+		recent: ["значит секрет", "зато секрет"],
+		directed: false,
+		plain: true,
+		reactionOnly: false,
+	}
+	const hint = conversationRhythm(input)!
+	assert.match(hint, /попроще/u)
+	assert.doesNotMatch(hint, /секрет|потом гляну/u)
+	assert.equal(conversationRhythm({ ...input, recent: ["ага", "мне понравилось"] }), undefined)
+	assert.match(
+		conversationRhythm({
+			...input,
+			recent: Array(3).fill("сначала здесь было много слов, и потом ещё больше"),
+		})!,
+		/попроще/u,
+	)
+})
+it("distinguishes viewing from generating and filters blanket denials, not specific limitations", () => {
+	assert.match(chatStylePrompt("нарисуй анимацию", false), /просмотр готового/u)
+	for (const text of [
+		"видео я тут не посмотрю, у меня только текст. но интересно",
+		"я не умею смотреть видео",
+		"такую анимацию я тут не сделаю, у меня только текст",
+	])
+		assert.ok(obsoleteClaim(text), text)
+	for (const text of [
+		"вижу только обложку ролика",
+		"в этом сообщении у меня только текст",
+		"на фото у меня только текст",
+		"у меня только текст песни",
+		"это видео не открылось",
+		"я сказала «у меня только текст»",
+		"не могу создать анимацию",
+	])
+		assert.equal(obsoleteClaim(text), false, text)
+})
 
 it("explains the difference between initiative and exact Telegram reminders", () => {
 	const prompt = chatStylePrompt("юки, напоминать сможешь?", false)

@@ -72,10 +72,7 @@ function documentKind(type: MediaAttachment["type"]): MediaKind {
 	if (type === "photo") return "image"
 	if (type === "sticker") return "sticker"
 	if (type === "voice" || type === "audio") return "audio"
-	// Static photos work natively, but animated GIF/video attachments are not
-	// accepted by the Chat Completions multimodal renderer. Keep them as
-	// document attachments so the agent can download and inspect frames itself.
-	if (type === "video" || type === "animation") return "document"
+	// This describes the original file. Only derived stills go to the vision model.
 	return "document"
 }
 
@@ -140,6 +137,8 @@ export function extractInboundMedia(message: Api.Message): MediaAttachment | und
 			fileName = undefined
 		}
 		const mimeType = doc.mimeType || undefined
+		if (type === "document" && /^video\/(?:mp4|quicktime|x-m4v)$/iu.test(mimeType ?? ""))
+			type = "video"
 		const animation =
 			!sticker &&
 			(mimeType === "image/gif" ||

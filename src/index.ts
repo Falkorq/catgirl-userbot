@@ -76,6 +76,7 @@ import {
 import {
 	casualReply,
 	chatStylePrompt,
+	conversationRhythm,
 	createCreatorQuestions,
 	skipGroupFiller,
 } from "./chat-style.js"
@@ -372,6 +373,7 @@ import {
 	textBatchDelayMs,
 } from "./typing-bursts.js"
 import { createTypingPresence, typingUpdateTypes } from "./typing-presence.js"
+import { asksForFrames, quotedVideo, videoImageInput, videoVisionHint } from "./video-vision.js"
 import { findVerifiedNews, selectNewsTopic } from "./yuki-news.js"
 
 const CHANNEL_ID = "telegram-userbot"
@@ -1058,9 +1060,11 @@ async function createInboundMediaFacts(params: {
 	config: PluginConfig
 	chatId: string
 	messages: Api.Message[]
+	quotedVideo?: Api.Message
 }): Promise<{ attachments: MediaAttachment[]; facts: InboundMediaFacts[] }> {
 	const attachments: MediaAttachment[] = []
 	const inputs: ChannelInboundMediaInput[] = []
+	let videos = 0
 
 	for (const message of params.messages) {
 		const attachment = extractInboundMedia(message)
@@ -1079,6 +1083,20 @@ async function createInboundMediaFacts(params: {
 					subdir,
 				})) ?? factInput(),
 			)
+			continue
+		}
+
+		if (attachment.type === "video") {
+			const image = await videoImageInput({
+				client: params.client,
+				message,
+				media: params.runtime.channel.media,
+				maxBytes: params.config.maxInboundMediaBytes,
+				subdir,
+				previewOnly: videos++ >= 2,
+				quoted: message === params.quotedVideo,
+			})
+			if (image) inputs.push(image)
 			continue
 		}
 
@@ -1679,7 +1697,7 @@ function turnLine(m: Api.Message, selfId?: string): TurnLine {
 }
 
 async function ancestorsOf(client: TelegramClient, chatId: string, parent?: Api.Message) {
-	const out: TurnLine[] = []
+	const out: Api.Message[] = []
 	let prior = parent
 	const deadline = AbortSignal.timeout(1500)
 	for (let i = 0; prior && !deadline.aborted && i < 2; i++) {
@@ -1689,7 +1707,7 @@ async function ancestorsOf(client: TelegramClient, chatId: string, parent?: Api.
 			() => undefined,
 		)
 		if (!ctx?.source || ctx.source.id !== id || String(ctx.source.chatId) !== chatId) break
-		out.push(turnLine(ctx.source))
+		out.push(ctx.source)
 		prior = ctx.source
 	}
 	return out
@@ -1707,7 +1725,7 @@ async function buildGroupContext(params: {
 	currentMessages: Api.Message[]
 	previousId?: number
 	isInvalidated?: (messageId: number) => boolean
-}): Promise<{ block?: string; texts: string[] } | undefined> {
+}): Promise<{ block?: string; texts: string[]; recentReplies: string[] } | undefined> {
 	try {
 		const peer = await resolveInputPeer(params.client, params.accountId, params.chatId)
 		const currentIds = new Set(params.currentMessages.map((message) => message.id))
@@ -1719,6 +1737,7 @@ async function buildGroupContext(params: {
 		})
 		const lines: GroupHistoryLine[] = []
 		const texts: string[] = []
+		const recentReplies: string[] = []
 		for (const message of [...recent].reverse()) {
 			if (!(message instanceof Api.Message) || (!message.out && isBotOrUnsupportedMessage(message)))
 				continue
@@ -1738,6 +1757,15 @@ async function buildGroupContext(params: {
 			const media = extractInboundMedia(message)
 			if (!text && !media) continue
 			if (text && !message.out && !message.fwdFrom) texts.push(text)
+			if (
+				text &&
+				message.out &&
+				!message.fwdFrom &&
+				!message.viaBotId &&
+				latest.date >= message.date &&
+				latest.date - message.date <= 900
+			)
+				recentReplies.push(text.slice(0, 200))
 			lines.push({
 				id: message.id,
 				time: formatClockTime(resolveMessageTimestamp(message)),
@@ -1746,7 +1774,11 @@ async function buildGroupContext(params: {
 				replyTo: localReplyId(message),
 			})
 		}
-		return { block: formatGroupHistory(lines, currentIds, params.previousId, 5), texts }
+		return {
+			block: formatGroupHistory(lines, currentIds, params.previousId, 5),
+			texts,
+			recentReplies,
+		}
 	} catch {
 		return undefined
 	}
@@ -6436,7 +6468,9 @@ export const createGatewayAdapter = (
 								)
 							: undefined
 					const previous =
-						recentExchange && !state.reflection?.isInvalidated(socialInput, recentExchange.receipt)
+						recentExchange &&
+						!obsoleteClaim(recentExchange.answer) &&
+						!state.reflection?.isInvalidated(socialInput, recentExchange.receipt)
 							? recentExchange
 							: undefined
 					const rawParent = replyContext?.source
@@ -6445,13 +6479,35 @@ export const createGatewayAdapter = (
 						!state.reflection?.isInvalidated({ chatId, senderId, threadId }, rawParent.id)
 							? rawParent
 							: undefined
-					const ancestors =
-						isGroup && (staffRequest || (conversational && (directed || !!commentReplyId)))
-							? (await ancestorsOf(client, chatId, rawParent)).filter(
+					const videoRequest =
+						conversational &&
+						!forwarded &&
+						!attachments.length &&
+						!!parent &&
+						(directed || !!hint?.isContinuation) &&
+						asksForFrames(text)
+					const ancestorMessages =
+						(isGroup && (staffRequest || (conversational && (directed || !!commentReplyId)))) ||
+						(videoRequest && toSelf)
+							? (await ancestorsOf(client, chatId, parent)).filter(
 									(line) =>
 										!state.reflection?.isInvalidated({ chatId, senderId, threadId }, line.id),
 								)
 							: []
+					const ancestors = ancestorMessages.map((m) => turnLine(m))
+					const previousVideo = videoRequest
+						? quotedVideo({
+								messages,
+								parent,
+								ancestor: ancestorMessages[0],
+								toSelf,
+								text,
+								allowed: (author) =>
+									isGroup
+										? isGroupSenderAllowed(config, chatId, author)
+										: author === senderId && isDmAllowed(config, author),
+							})
+						: undefined
 					const references = [parent ? replyContext?.text : undefined]
 					for (const line of ancestors) {
 						if (line.forwarded) break
@@ -6720,6 +6776,15 @@ export const createGatewayAdapter = (
 										)
 									: undefined,
 							hint?.prompt,
+							conversational && !post && !accepted && !forwarded
+								? conversationRhythm({
+										text,
+										recent: groupContext?.recentReplies ?? [],
+										directed,
+										reactionOnly: onlyReactionMedia(messages),
+										plain: !attachments.length && !quoted.replyTo?.quoteText,
+									})
+								: undefined,
 						]
 							.filter((value): value is string => Boolean(value))
 							.join("\n\n") || undefined
@@ -6829,11 +6894,12 @@ export const createGatewayAdapter = (
 						? chatTitle || `group:${chatId}`
 						: senderName || `user:${senderId}`
 					const target = formatTelegramTarget(chatId, isGroup ? "group" : "direct")
-					const mediaMessages = stickerMediaMessages(
+					const selectedMedia = stickerMediaMessages(
 						messages,
 						replyContext?.source,
 						conversational && (directed || !!hint?.isContinuation),
 					)
+					const mediaMessages = previousVideo ? [...selectedMedia, previousVideo] : selectedMedia
 					const { facts: mediaFacts } = mediaMessages.some((m) => m.media)
 						? await createInboundMediaFacts({
 								runtime,
@@ -6842,9 +6908,15 @@ export const createGatewayAdapter = (
 								config,
 								chatId,
 								messages: mediaMessages,
+								quotedVideo: previousVideo,
 							})
 						: { facts: [] }
-					const visualHint = stickerVisionHint(messages, replyContext?.source, mediaFacts)
+					const visualHint = [
+						videoVisionHint(mediaMessages, mediaFacts, previousVideo),
+						stickerVisionHint(messages, replyContext?.source, mediaFacts),
+					]
+						.filter(Boolean)
+						.join("\n")
 					if (visualHint) turnBodies.BodyForAgent = `${visualHint}\n\n${turnBodies.BodyForAgent}`
 
 					const body = runtime.channel.reply.formatAgentEnvelope({
@@ -7048,7 +7120,7 @@ export const createGatewayAdapter = (
 												isGroup &&
 												!directed &&
 												!isQuestion(text) &&
-												skipGroupFiller(payload.text ?? "")
+												(skipGroupFiller(payload.text ?? "") || onlyReactionMedia(messages))
 											)
 												return
 											const outgoing =

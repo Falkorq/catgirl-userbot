@@ -503,6 +503,15 @@ async function start(
 		config: { current: () => cfg },
 		...(crocodile ? { llm: { complete: guess } } : {}),
 		channel: {
+			media: {
+				saveMediaBuffer: async (
+					bytes: Buffer,
+					_type: string,
+					_dir: string,
+					_limit: number,
+					name: string,
+				) => ({ id: "image", size: bytes.length, path: join(workspace, name) }),
+			},
 			routing: {
 				resolveAgentRoute: () => ({ agentId: "userbot", sessionKey: "test", accountId }),
 			},
@@ -838,6 +847,49 @@ function startModeratedDiscussion(t: TestContext, policy: RoomPolicy, memory = f
 
 const replyTo = (replyToMsgId: number) => ({
 	replyTo: new Api.MessageReplyHeader({ replyToMsgId }),
+})
+
+it("keeps a video attached across Yuki's reply and ignores unrelated follow-ups", async (t) => {
+	const { inbound, rows, turns } = await startDiscussion(t, false)
+	const parent = rows!.get(71)!
+	const reply = rows!.get(72)!
+	parent.message = ""
+	parent.media = new Api.MessageMediaDocument({
+		document: new Api.Document({
+			id: bigInt.one,
+			accessHash: bigInt.one,
+			fileReference: Buffer.alloc(0),
+			dcId: 1,
+			date: 1,
+			mimeType: "video/mp4",
+			size: bigInt(40_000_000),
+			attributes: [new Api.DocumentAttributeVideo({ w: 320, h: 180, duration: 55 })],
+			thumbs: [
+				new Api.PhotoCachedSize({
+					type: "m",
+					w: 96,
+					h: 96,
+					bytes: Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64"),
+				}),
+			],
+		}),
+	})
+	reply.replyTo = replyTo(71).replyTo
+	reply.message = "у меня только текст"
+	await inbound(8, "через коллаж посмотри", replyTo(72))
+	assert.equal(turns.length, 1)
+	assert.match(String(turns[0].BodyForAgent), /Видео из ветки.*только обложка/u)
+	assert.equal(turns[0].RawBody, "через коллаж посмотри")
+	assert.equal(turns[0].ReplyToId, "72")
+	assert.deepEqual(
+		(turns[0].media as { messageId: string; kind: string }[]).map((m) => [m.messageId, m.kind]),
+		[["71", "image"]],
+	)
+	await inbound(8, "юки когда обновление", replyTo(72))
+	assert.equal(turns.length, 2)
+	assert.equal(turns[1].media, undefined)
+	await inbound(8, "юки посмотри видео", { media: parent.media })
+	assert.match(String(turns[2].BodyForAgent), /Входящее видео.*только обложка/u)
 })
 
 it("checks a marked personal channel on a regular post comment and bans and removes it once without a model", async (t) => {

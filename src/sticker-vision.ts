@@ -93,7 +93,7 @@ export async function loadStickerImage(
 	return rasterPreview(client, message, message.media.document, limit)
 }
 
-async function rasterPreview(
+export async function rasterPreview(
 	client: Pick<TelegramClient, "downloadMedia">,
 	message: Api.Message,
 	doc: Api.Document,
@@ -187,23 +187,25 @@ function topic(message: Api.Message) {
 	return header?.forumTopic ? (header.replyToTopId ?? header.replyToMsgId) : undefined
 }
 
+export function localMediaParent(quoted: Api.Message, source: Api.Message): boolean {
+	return (
+		Number.isSafeInteger(source.id) &&
+		source.id > 0 &&
+		source.id < quoted.id &&
+		localReplyId(quoted) === source.id &&
+		!!peer(quoted) &&
+		peer(quoted) === peer(source) &&
+		topic(quoted) === topic(source)
+	)
+}
+
 /** Only the parent of the current reply, never an adjacent sticker or an external quote. */
 export function withQuotedSticker(messages: Api.Message[], source?: Api.Message): Api.Message[] {
 	const media = source && extractInboundMedia(source)
 	if (!source || !messages.length || (media?.type !== "sticker" && !media?.animation))
 		return messages
 	const quoted = replySource(messages)
-	if (
-		!Number.isSafeInteger(source.id) ||
-		source.id <= 0 ||
-		source.id >= quoted.id ||
-		localReplyId(quoted) !== source.id ||
-		!peer(quoted) ||
-		peer(quoted) !== peer(source) ||
-		topic(quoted) !== topic(source) ||
-		messages.some((m) => m.id === source.id)
-	)
-		return messages
+	if (!localMediaParent(quoted, source) || messages.some((m) => m.id === source.id)) return messages
 	return [...messages, source]
 }
 

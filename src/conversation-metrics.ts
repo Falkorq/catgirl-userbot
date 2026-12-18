@@ -15,7 +15,9 @@ type Sample = {
 	continued: boolean
 	text: string
 }
+type StickerSource = "requested" | "unclear" | "model" | "standalone" | "afterText" | "initiative"
 type Counters = {
+	stickerSources: Record<string, Partial<Record<StickerSource, number>>>
 	start: number
 	turns: number
 	directed: number
@@ -105,6 +107,7 @@ export async function openConversationMetrics(options: {
 	const path = join(dir, `turns-${suffix}.json`)
 	const report = join(dir, `first-100-${suffix}.json`)
 	let c: Counters = {
+		stickerSources: {},
 		start: Date.now(),
 		turns: 0,
 		directed: 0,
@@ -224,8 +227,17 @@ export async function openConversationMetrics(options: {
 	}
 	return {
 		observe,
-		expression(kind: keyof Counters["expressions"]) {
+		expression(kind: keyof Counters["expressions"], chatId?: string, source?: StickerSource) {
 			c.expressions[kind]++
+			if (kind === "sticker" && source && chatId && /^-\d+$/u.test(chatId)) {
+				const key = createHash("sha256")
+					.update(JSON.stringify([options.accountId, chatId]))
+					.digest("hex")
+					.slice(0, 16)
+				c.stickerSources[key] ??= {}
+				const room = c.stickerSources[key]
+				room[source] = (room[source] ?? 0) + 1
+			}
 			store()
 		},
 		background(tokens: number) {

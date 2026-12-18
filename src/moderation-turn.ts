@@ -17,6 +17,7 @@ export const moderationTurn = new AsyncLocalStorage<{
 	disabled: boolean
 	chatOnly?: boolean
 	acknowledgment?: boolean
+	stickerIntent?: "requested" | "unclear" | "model"
 	commentReplyId?: number
 	accountId?: string
 	linkedReply?: LinkedReply

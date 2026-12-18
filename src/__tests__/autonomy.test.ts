@@ -470,6 +470,27 @@ it("continues an autonomous question only with its addressee", async (t) => {
 	assert.equal(c.inspect({ ...input, senderId: "8" }).isContinuation, false)
 	await c.flush()
 })
+it("persists room-level sticker sources without raw identifiers or accidentally counting reactions", async (t) => {
+	const { workspaceDir } = await setup(t)
+	const open = () =>
+		openConversationMetrics({ workspaceDir, accountId: "account", onError: () => assert.fail() })
+	const m = await open()
+	for (let i = 0; i < 3; i++) m.expression("sticker", "-1001234567890", "requested")
+	m.expression("reaction", "-1001234567890", "standalone")
+	m.expression("unknown", "-1001234567890", "afterText")
+	m.expression("sticker", "-1000000000001", "model")
+	await m.flush()
+	const next = await open()
+	next.expression("sticker", "-1001234567890", "afterText")
+	await next.flush()
+	const dir = join(workspaceDir, ".yuki", "metrics")
+	const raw = await readFile(join(dir, (await readdir(dir))[0]), "utf8")
+	assert.doesNotMatch(raw, /1001234567890|1000000000001/u)
+	assert.deepEqual(Object.values(JSON.parse(raw).stickerSources), [
+		{ requested: 3, afterText: 1 },
+		{ model: 1 },
+	])
+})
 it("writes a data-minimal checkpoint at 100 addressed turns", async (t) => {
 	const { workspaceDir } = await setup(t)
 	const metrics = await openConversationMetrics({

@@ -189,6 +189,7 @@ export type ExpressionRequest = {
 	message: Api.Message
 	senderId: string
 	directed: boolean
+	expressive?: boolean
 	threadId?: number
 	commentReplyId?: number
 	signal: AbortSignal
@@ -197,13 +198,22 @@ export type ExpressionRequest = {
 
 // A sticker is an optional second beat of an already delivered social reply.
 // Never infer a mood from the other person's sticker alt or a bare keyword alone.
-export function suitablePair(input: string, answer: string) {
+export function suitablePair(input: string, answer: string, expressive = false) {
+	if (
+		expressive &&
+		classifyExpression(input) === "thanks" &&
+		/^(?:всегда )?пожалуйста[.!… )]*$/iu.test(answer.trim())
+	)
+		return true
 	const both = [input, answer].join(" ")
 	if (
 		!input.trim() ||
 		!answer.trim() ||
 		input.length > 190 ||
 		answer.length > 100 ||
+		/(?:цианид|паракват|отрав|суицид|самоповреж|убить|убью|вскрыть вен|не хочу жить|не хочется жить|покончить с собой|нет сил|сил нет|хочу умер|скорую|опасн|экстренн|закрепи|(?<!\p{L})не (?:могу|вышло|получилось|удалось)|не дам|не буду|не присылай|без стик|(?:^|\s)яд(?:а|ом|овит\p{L}*)?(?!\p{L}))/iu.test(
+			both,
+		) ||
 		/(?:заболел|болеет|погиб|госпитал|скончал|похорон|меня уволил|не до шуток)/iu.test(both) ||
 		/(?:опозорил|облажал|стыдно|смущаюсь)/iu.test(input) ||
 		/[\n\r/@<>«»"“”#\x60]|https?:|\d{4,}/iu.test(both) ||
@@ -211,12 +221,79 @@ export function suitablePair(input: string, answer: string) {
 			both,
 		) ||
 		/[?？]/u.test(answer) ||
-		/(?:груст|расстро|обид|обиж|плач|плохо|ужас|боль|болит|болею|умер|смерт|страш|ссор|не смеш|не надо|хватит|ошиб|неверно|неправ|не понял|не так|извини|прости|стыд|прощ|отстань|развод|бесит|раздраж|забудь|не запоминай|перестань|модера|наруш|забан|бань|варн|мут|реклам|удал|обеща|расписани|оплат|напомн|найди|поищи|проверь|скажи|напиши|пришли|скинь|перев[ео]|повтори|дослов|ответь|стикер|реакци|пожалуйста|помоги|проблем|почему|срочно|соболезн|ненавиж)/iu.test(
+		/(?:груст|расстро|обид|обиж|плач|плохо|ужас|боль|болит|болею|умер|смерт|страш|ссор|не смеш|не надо|хватит|ошиб|неверно|неправ|не понял|не так|извини|прости|стыд|прощ|отстань|развод|бесит|раздраж|забудь|не запоминай|перестань|модера|наруш|забан|бань|варн|мут|реклам|удал(?!ось)|обеща|расписани|оплат|напомн|найди|поищи|проверь|скажи|напиши|пришли|скинь|перев[ео]|повтори|дослов|ответь|стикер|реакци|пожалуйста|помоги|проблем|почему|срочно|соболезн|ненавиж)/iu.test(
 			both,
 		)
 	)
 		return false
 	return true
+}
+
+// Keep explicit requests (including several stickers in one turn) out of
+// spontaneous-use counts. Ambiguous discussion is not evidence of initiative.
+export function stickerIntent(
+	text: string,
+	replyToSticker = false,
+): "requested" | "unclear" | "model" {
+	const s = text.toLowerCase().replace(/ё/gu, "е").trim()
+	const mentioned = /(?<!\p{L})(?:стик(?:ер|ос|и|а|у|ов|пак|(?!\p{L}))|наклейк|sticker)/iu.test(s)
+	const extra =
+		/^(?:(?:юки|а|и|давай|ну|покажи|пришли|скинь|кинь|отправь)[, ]+)*(?:еще|другой|другие|следующ|повтори|такой же|давай еще)/u.test(
+			s,
+		)
+	if (replyToSticker && extra) return "requested"
+	if (!mentioned) return extra ? "unclear" : "model"
+	if (/(?:не (?:надо|присылай|шли|кидай|прислать|отправляй)|без стик)/u.test(s)) return "unclear"
+	return /(?:покаж|пришл|присл|отправ|кинь|скин|давай|дай |хочу|можно|можешь|подбер|выбери|ответь|еще|сбрось|send|show|^стикер[!. ]*$)/u.test(
+		s,
+	)
+		? "requested"
+		: "unclear"
+}
+
+// Match both sides of brief, ordinary exchanges. A cue in the input alone
+// never adds a sticker to a substantive reply.
+export function friendlyMood(input: string, answer: string): Emotion | undefined {
+	if (!suitablePair(input, answer, true) || stickerIntent(input) !== "model") return
+	const norm = (s: string) =>
+		s
+			.toLowerCase()
+			.replace(/ё/gu, "е")
+			.trim()
+			.replace(/^(?:юки|yuki)[, !]+/u, "")
+			.replace(/[.!… )]+$/u, "")
+	const s = norm(input),
+		a = norm(answer)
+	const hello =
+		/^(?:(?:всем|ну) )?(?:при+ве+т+и*к*|прив|ку+|хай|доброе утро|добрый вечер|здарова|доброго утра)(?: всем| юки)?$/u
+	if (hello.test(s) && hello.test(a)) return "wave"
+	if (
+		classifyExpression(s) === "thanks" &&
+		/^(?:пожалуйста|да не за что|не за что|всегда пожалуйста|обращайся|пожалста|да ладно|на здоровье|пж)$/u.test(
+			a,
+		)
+	)
+		return "thanks"
+	if (
+		/^(?:хе+х+|хи+хи+|ну ты даешь|попалась|подловил[аи]?|спалилась|не пали(?: меня)?|я хитрая|меня раскрыли|я так и знала)$/u.test(
+			a,
+		) &&
+		/(?:ахах|хах|хех|😼|🤭|😂|😹|шут|дразн|спалил|хитр|подлов|раскрыл)/iu.test(s)
+	)
+		return "play"
+	if (/(?:^|\s)(?:не|если|чуть не)\s/u.test(s)) return
+	if (
+		/(?:получилось|сдал[аи]? |выигра|додела|вышл[ао] (?:бомба|круто|классно)|заработал[ао]|наконец-то|ураа)/u.test(
+			s,
+		) &&
+		/(?:не зря|вау|класс|круто|кайф|ура+|ого|горжусь|молодец|поздравляю)/u.test(a)
+	)
+		return "cheer"
+	if (
+		/^(?:ого+|ничего себе|вот это да|да ладно|вау+|офигеть|ничоси)$/u.test(a) &&
+		/(?:смотри|глянь|вышл[ао]|удалось|получилось|успе[лх]|побед|выигра|🤩|🥳)/u.test(s)
+	)
+		return "surprise"
 }
 export function afterTextMood(input: string, answer: string): Emotion | undefined {
 	if (!suitablePair(input, answer)) return
@@ -310,6 +387,7 @@ export function createExpressions(
 		pause(ms, undefined, { signal }),
 ) {
 	const last = new Map<string, { at: number; mode: Mode; emotion?: Emotion }>()
+	const lastSticker = new Map<string, number>()
 	const after = new Map<string, { count: number }>()
 	const toneChecks: number[] = []
 	const sending = new Set<string>()
@@ -331,7 +409,8 @@ export function createExpressions(
 			preferred,
 			pick,
 		)
-		if (checked || !supportsInstalledMood(mood) || !p.current() || p.signal.aborted) return checked
+		if (checked || p.expressive || !supportsInstalledMood(mood) || !p.current() || p.signal.aborted)
+			return checked
 		const catalog = await installedStickerCatalog(p.client, p.accountId)
 		return signatureSticker(catalog, mood, exclude, preferred, pick)
 	}
@@ -339,6 +418,11 @@ export function createExpressions(
 		last.delete(chatId)
 		last.set(chatId, { at: now(), mode, emotion })
 		if (last.size > 128) last.delete(last.keys().next().value!)
+		if (mode === "sticker") {
+			lastSticker.delete(chatId)
+			lastSticker.set(chatId, now())
+			if (lastSticker.size > 128) lastSticker.delete(lastSticker.keys().next().value!)
+		}
 		if (stickerId) {
 			recent.delete(stickerId)
 			recent.set(stickerId, now() + 60 * 60_000)
@@ -355,10 +439,10 @@ export function createExpressions(
 	): Promise<Result> {
 		const { chatId, senderId, message: m, signal, client, accountId } = p
 		const group = chatId.startsWith("-")
+		const expressive = group && p.expressive === true && !p.commentReplyId
 		const previous = after.get(chatId)
-		if (previous) previous.count++
 		if (
-			!p.directed ||
+			(!p.directed && !expressive) ||
 			signal.aborted ||
 			m.out ||
 			m.fwdFrom ||
@@ -375,18 +459,29 @@ export function createExpressions(
 			(p.commentReplyId && p.commentReplyId !== m.id) ||
 			m.reactions?.results?.some((r) => r.chosenOrder != null) ||
 			sending.has(chatId) ||
-			(previous && previous.count < 5)
+			(expressive &&
+				(m.media ||
+					m.replyTo?.replyToPeerId ||
+					(!p.directed && m.replyTo?.replyToMsgId && !m.replyTo.forumTopic) ||
+					stickerIntent(p.input) !== "model"))
 		)
 			return "skip"
-		if (!suitablePair(p.input, p.answer) || pick(100) >= (group ? 32 : 44)) return "skip"
-		const clear = afterTextMood(p.input, p.answer)
-		if (!clear && (!p.decide || !toneEligible(p.answer))) return "skip"
+		if (previous && ++previous.count < (expressive ? 3 : 5)) return "skip"
+		if (!suitablePair(p.input, p.answer, expressive)) return "skip"
+		const clear =
+			afterTextMood(p.input, p.answer) ?? (expressive ? friendlyMood(p.input, p.answer) : undefined)
+		if (!clear && (!p.decide || !toneEligible(p.answer, expressive))) return "skip"
+		const chance = expressive ? (clear ? 82 : 65) : group ? 32 : 44
+		if (pick(100) >= chance) return "skip"
 		const free = () => {
 			const prior = last.get(chatId)
 			return (
 				!signal.aborted &&
 				client.connected !== false &&
-				(!prior || now() - prior.at >= (group ? 720000 : 360000)) &&
+				(expressive
+					? now() - (lastSticker.get(chatId) ?? -Infinity) >= 150_000 &&
+						(!prior || now() - prior.at >= 20_000)
+					: !prior || now() - prior.at >= (group ? 720000 : 360000)) &&
 				p.current()
 			)
 		}
@@ -405,7 +500,7 @@ export function createExpressions(
 				Promise.all([
 					resolveHistoryPeer(client, accountId, chatId),
 					clear ?? p.decide?.(deadline),
-					wait(2200 + pick(2401), deadline),
+					wait(expressive ? 1500 + pick(1701) : 2200 + pick(2401), deadline),
 				]),
 				deadline,
 			)

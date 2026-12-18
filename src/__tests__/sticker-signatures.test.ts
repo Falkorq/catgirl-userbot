@@ -8,7 +8,14 @@ import {
 	requestedEmotion,
 	sendStickerDocument,
 } from "../actions.js"
-import { afterTextMood, createExpressions, type ExpressionRequest } from "../expressions.js"
+import {
+	afterTextMood,
+	createExpressions,
+	type ExpressionRequest,
+	friendlyMood,
+	stickerIntent,
+} from "../expressions.js"
+import { peerCache } from "../peer-cache.js"
 import { drawingById, drawings } from "../sticker-drawings.js"
 import { incomingStickerPreference } from "../sticker-preferences.js"
 import { refreshSticker, selectStickerRequest } from "../sticker-request.js"
@@ -20,6 +27,138 @@ import {
 } from "../sticker-signatures.js"
 
 const first = () => 0
+
+it("keeps sticker showcases, ambiguous follow-ups and ordinary chat separate", () => {
+	for (const text of [
+		"покажи 2-3 стикера с котом",
+		"скинь свои любимые стикеры",
+		"пришли стикер с лапкой",
+		"отправь ещё два стикера",
+		"можно стикер?",
+	])
+		assert.equal(stickerIntent(text), "requested", text)
+	assert.equal(stickerIntent("а ещё два", true), "requested")
+	assert.equal(stickerIntent("юки скинь ещё", true), "requested")
+	assert.equal(stickerIntent("покажи ещё"), "unclear")
+	for (const text of ["без стикеров", "а ещё", "тебе нравятся стикеры?", "не кидай стикер"])
+		assert.equal(stickerIntent(text), "unclear", text)
+	assert.equal(stickerIntent("какая фантастика"), "model")
+	assert.equal(stickerIntent("здорово получилось"), "model")
+})
+
+it("looks for a matching social response, not a greeting or celebration keyword alone", () => {
+	for (const [input, answer, emotion] of [
+		["привеет", "привет", "wave"],
+		["юки привет", "приветик", "wave"],
+		["ага я тебя раскрыл ахах", "меня раскрыли", "play"],
+		["спасибки", "не за что", "thanks"],
+		["спасибо", "всегда пожалуйста)", "thanks"],
+		["пожалуйста помоги", "пожалуйста"],
+		["я не выиграл", "ого"],
+		["мне удалось выиграть", "ура", "cheer"],
+		["монтаж вышел классно, наконец-то", "не зря старались", "cheer"],
+		["привет помоги с задачей", "привет"],
+		["он передавал привет", "привет"],
+		["мне тяжело", "хех"],
+		["покажи 2-3 стикера с котом", "ахах"],
+		["у меня не получилось", "ну ты молодец"],
+		["смотри кот заболел", "ого"],
+		["выпить яд", "хех"],
+		["проверь профиль", "класс"],
+		["тебе скинуть фото?", "давай?"],
+	])
+		assert.equal(friendlyMood(input, answer), emotion, input)
+})
+
+function expressiveGroup(t: TestContext) {
+	const f = packs(t)
+	const chatId = "-100700"
+	peerCache.setForChat(
+		f.account,
+		chatId,
+		new Api.InputPeerChannel({ channelId: bigInt(700), accessHash: bigInt.one }),
+	)
+	t.after(() => peerCache.clear(f.account))
+	const p = {
+		client: f.client,
+		accountId: f.account,
+		chatId,
+		senderId: "42",
+		signal: new AbortController().signal,
+		directed: false,
+		expressive: true,
+		current: () => true,
+		receipt: 14,
+		input: "привеет",
+		answer: "привет",
+		message: { id: 13, chatId, senderId: "42", message: "привеет" } as unknown as Api.Message,
+	}
+	return { ...f, p }
+}
+
+it("allows a checked sticker after Yuki actually answered in an opted-in group, never for silence or other threads", async (t) => {
+	const { p, sent } = expressiveGroup(t)
+	const pauses: number[] = []
+	const x = createExpressions(Date.now, undefined, first, async (ms) => {
+		pauses.push(ms)
+	})
+	assert.equal(await x.respond(p), "skip")
+	for (const patch of [
+		{ expressive: false },
+		{ receipt: 0 },
+		{ answer: "" },
+		{ commentReplyId: 13 },
+		{ message: { ...p.message, replyTo: { replyToMsgId: 1 } } as Api.Message },
+		{ message: { ...p.message, fwdFrom: {} } as Api.Message },
+		{ message: { ...p.message, chatId: "-99" } as unknown as Api.Message },
+		{ message: { ...p.message, media: {} } as Api.Message },
+		{ input: "пришли три стикера", answer: "хех" },
+		{ input: "мне совсем плохо", answer: "ахах" },
+		{ input: "на этикетке написано паракват", answer: "хех" },
+		{ input: "покажи как сделать", answer: "не могу" },
+	])
+		assert.equal(await x.afterText({ ...p, ...patch }), "skip")
+	assert.deepEqual(sent, [])
+	assert.equal(await x.afterText(p), "sticker")
+	assert.deepEqual(pauses, [1500])
+	assert.deepEqual(sent, ["541175087705894962"])
+})
+
+it("keeps a reaction from resetting the sticker clock and requires both three turns and a gap", async (t) => {
+	const { p, sent } = expressiveGroup(t)
+	let now = 0
+	const x = createExpressions(
+		() => now,
+		undefined,
+		first,
+		async () => {},
+	)
+	assert.equal(await x.afterText(p), "sticker")
+	const next = (receipt: number) =>
+		x.afterText({ ...p, input: "кот в коробке", answer: "ахах кот заказывал", receipt })
+	now = 95_000
+	x.remember(p.chatId, "reaction", "thanks")
+	now = 145_000
+	for (const receipt of [15, 16, 17]) assert.equal(await next(receipt), "skip")
+	now = 151_000
+	assert.equal(await next(18), "sticker")
+	now = 320_000
+	assert.equal(await next(19), "skip")
+	assert.equal(await next(20), "skip")
+	assert.equal(await next(21), "sticker")
+	assert.equal(new Set(sent).size, 3)
+})
+
+it("rechecks interruptions and delivery at the faster pace, never substituting random stickers", async (t) => {
+	const { p, sent, state } = expressiveGroup(t)
+	const controller = new AbortController()
+	const x = createExpressions(Date.now, undefined, first, async () => controller.abort())
+	assert.equal(await x.afterText({ ...p, signal: controller.signal }), "skip")
+	state.omit = "541175087705894962"
+	const y = createExpressions(Date.now, undefined, first, async () => {})
+	assert.equal(await y.afterText(p), "unavailable")
+	assert.deepEqual(sent, [])
+})
 const main = [
 	["6006067135556620638", "Vanillabyankhaubivaet_by_fStikBot", "deadpan", "🛁"],
 	["5474134688622717902", "GoodSpoonbill_by_fStikBot", "cat", "🌟"],

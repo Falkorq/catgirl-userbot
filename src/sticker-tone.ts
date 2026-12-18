@@ -23,10 +23,10 @@ const prompt = [
 	'Верни только JSON с единственным полем mood, например {"mood":"none"}.',
 ].join("\n")
 
-export function toneEligible(answer: string) {
+export function toneEligible(answer: string, expressive = false) {
 	return (
 		answer.length <= 100 &&
-		answer.trim().split(/\s+/u).length >= 3 &&
+		answer.trim().split(/\s+/u).length >= (expressive ? 2 : 3) &&
 		safeMemoryDetail(answer) &&
 		!/[\d\p{Lu}@<>/]|(?:сделала|проверила|напомню|поняла|сорри|прости|извини|к сожалению|лс|ссылк|обеща|настро|бот|нейросет|токен|модел|скину|памят|роль|опас|канал|сервис|стоит|цена|сервер|тариф|сейчас не|не могу|не буду|нельзя|плохо|несмешно|не смешно|обман|разочар|секс|обним|поцел|флирт|люблю тебя)/u.test(
 			answer,
@@ -41,8 +41,9 @@ export async function chooseStickerTone(
 	answer: string,
 	signal: AbortSignal,
 	usage?: (tokens: number) => void,
+	expressive = false,
 ): Promise<Emotion | undefined> {
-	if (signal.aborted || !toneEligible(answer)) return
+	if (signal.aborted || !toneEligible(answer, expressive)) return
 	try {
 		const result = await runtime.llm.complete({
 			agentId: "userbot",

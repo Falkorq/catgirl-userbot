@@ -8,6 +8,8 @@ export interface GroupConfig {
 	requireMention?: boolean
 	/** How to decide whether to join a non-mention group message. */
 	participation?: GroupParticipation
+	/** Allow occasional stickers after a confirmed conversational text in this group. */
+	expressiveStickers?: boolean
 	/** @deprecated Ignored; smart mode uses participationThreshold instead. */
 	participationChance?: number
 	/** Minimum gap between smart participation offers for one chat. */

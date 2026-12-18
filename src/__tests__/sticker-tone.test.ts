@@ -41,6 +41,14 @@ it("lets an understated joke carry a sticker without sending the conversation to
 	assert.equal(calls[0].tools, undefined)
 	assert.equal(calls[0].maxTokens, 24)
 })
+it("only considers two-word answers in opted-in groups, still excluding practical replies", async () => {
+	const { calls, runtime } = fake('{"mood":"play"}')
+	assert.equal(await chooseStickerTone(runtime, "мелкая вредина", signal), undefined)
+	for (const text of ["поняла задачу", "напомню завтра", "ок"])
+		assert.equal(await chooseStickerTone(runtime, text, signal, undefined, true), undefined)
+	assert.equal(await chooseStickerTone(runtime, "мелкая вредина", signal, undefined, true), "play")
+	assert.equal(calls.length, 1)
+})
 it("reserves the embarrassment meme for Yuki's own mishap", async () => {
 	const { runtime } = fake('{"mood":"oops"}')
 	assert.equal(await chooseStickerTone(runtime, "вот это ты попался", signal), undefined)

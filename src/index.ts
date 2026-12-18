@@ -151,6 +151,7 @@ import {
 	createExpressions,
 	requestedEmotion,
 	resolveExpressionPeer,
+	stickerIntent,
 } from "./expressions.js"
 import {
 	buildBanRightsSpec,
@@ -2020,7 +2021,13 @@ async function handleStickerAction(
 					requestedEmotion(sticker.emoji),
 					String(sticker.document.id),
 				)
-				live?.metrics?.expression("sticker")
+				const room = resolvePeerChatId(peer, target.chatId)
+				const turn = moderationTurn.getStore()
+				const source =
+					turn?.accountId === account.accountId && turn?.chatId === room
+						? turn?.stickerIntent
+						: undefined
+				live?.metrics?.expression("sticker", room, source ?? "unclear")
 				rememberNonverbalAction(
 					nonverbalActions,
 					resolvePeerChatId(peer, target.chatId),
@@ -5892,6 +5899,12 @@ export const createGatewayAdapter = (
 								? state.continuity?.inspect(socialInput)
 								: undefined
 					const discussionGroup = isGroup && groupConfig.replyToChannelComments === true
+					const expressive =
+						isGroup &&
+						conversational &&
+						!discussionGroup &&
+						participation === "always" &&
+						config.groups[chatId]?.expressiveStickers === true
 					const commentReplyId =
 						discussionGroup &&
 						hasReply &&
@@ -6856,7 +6869,7 @@ export const createGatewayAdapter = (
 						if (mode === "sticker" || mode === "reaction" || mode === "unknown") {
 							actionStarted = true
 							const confirmed = mode !== "unknown"
-							state.metrics?.expression(mode)
+							state.metrics?.expression(mode, chatId, "standalone")
 							state.metrics?.observe({
 								addressed: true,
 								queueMs: before - (arrival.get(anchor) ?? before),
@@ -7060,6 +7073,13 @@ export const createGatewayAdapter = (
 									isAcceptance(text) ||
 									!!accepted,
 								acknowledgment: !!accepted || isAcceptance(text),
+								stickerIntent:
+									conversational && !post
+										? stickerIntent(
+												text,
+												!!parent && extractInboundMedia(parent)?.type === "sticker",
+											)
+										: "unclear",
 								linkedReply: linkRef,
 								afterBan: bindBan ? afterBan : undefined,
 							},
@@ -7389,7 +7409,7 @@ export const createGatewayAdapter = (
 							deliveredText.length === 1 &&
 							messages.length === 1 &&
 							(!hasReply || toSelf) &&
-							(directed || hint?.isContinuation)
+							(directed || hint?.isContinuation || expressive)
 						) {
 							// The receipt belongs to this turn. A later message cancels the optional
 							// follow-up immediately, without delaying the next turn in the chat queue.
@@ -7408,16 +7428,33 @@ export const createGatewayAdapter = (
 									decide:
 										state.memory && config.autonomy.enabled && !chatOnly
 											? (signal) =>
-													chooseStickerTone(runtime, deliveredText[0], signal, (tokens) =>
-														state.metrics?.background(tokens),
+													chooseStickerTone(
+														runtime,
+														deliveredText[0],
+														signal,
+														(tokens) => state.metrics?.background(tokens),
+														expressive,
 													)
 											: undefined,
-									directed: true,
+									directed: directed || !!hint?.isContinuation,
+									expressive,
 									signal: AbortSignal.any([combinedSignal, interrupted]),
-									current: expressionCurrent,
+									current: () => {
+										if (!expressionCurrent()) return false
+										if (!expressive) return true
+										const active = resolveTelegramUserbotAccount(
+											runtime.config.current() as OpenClawConfig,
+											accountId,
+										).config
+										return (
+											active.groups[chatId]?.expressiveStickers === true &&
+											getGroupConfig(active, chatId).participation === "always" &&
+											getGroupConfig(active, chatId).replyToChannelComments !== true
+										)
+									},
 								})
 								.then((mode) => {
-									if (mode !== "skip") state.metrics?.expression(mode)
+									if (mode !== "skip") state.metrics?.expression(mode, chatId, "afterText")
 								})
 								.catch(() => {})
 						}
@@ -8447,7 +8484,7 @@ export const createGatewayAdapter = (
 						},
 						onSent: (scope, content) => {
 							if (content.kind === "sticker") {
-								state.metrics?.expression("sticker")
+								state.metrics?.expression("sticker", scope.chatId, "initiative")
 								state.expressions.remember(scope.chatId, "sticker", requestedEmotion(content.emoji))
 							}
 							offers.clear(topicKey(scope.chatId, scope.threadId))

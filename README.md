@@ -11,7 +11,7 @@ Yuki can remember who promised to finish a show, ask about it later, or let a si
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-2026.12.10-7059d4?style=flat-square)](openclaw.plugin.json)
 [![Telegram](https://img.shields.io/badge/Telegram-MTProto-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://core.telegram.org/api)
-[![Tests](https://img.shields.io/badge/tests-882_passed-238636?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-899_passed-238636?style=flat-square)](#verification)
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
@@ -39,7 +39,8 @@ Yuki tracks the speaker, the thread and the offer she actually sent. She can pic
 | A friend types a thought in four messages | Groups close messages, tracks typing and can suppress an unsent reply after a withdrawal. |
 | Two people chat under a channel post | Follows the reply chain and, when configured, replies to the exact comment. |
 | Someone shares a photo or an album | Passes the caption and supported media to OpenClaw. Media interpretation depends on the configured models. |
-| A smile says enough | Can react, choose a sticker, or stay quiet. The [drawing catalogue](src/sticker-drawings.ts) describes **43 drawings from 6 packs across 15 moods**. The artwork stays on Telegram. |
+| A friend asks about a video | Can inspect a [3×3 sheet of frames](docs/configuration.md#video-previews) and follow a reply back to the clip. If only the thumbnail is available, Yuki says so. |
+| A smile says enough | Can react, stay quiet or [add a sticker after a short reply](docs/configuration.md#stickers-after-a-reply). The [catalogue](src/sticker-drawings.ts) describes **43 drawings from 6 packs across 15 moods**. The artwork stays on Telegram. |
 | A game of «Крокодил» starts | Tracks the host, clues, guesses and end of the round. The optional leader button is restricted to the configured game bot. |
 | An admin asks for help | Checks the room, target and permissions before acting. A forwarded name grants no authority. |
 
@@ -140,13 +141,13 @@ npm test
 npm run stats
 ```
 
-The first public snapshot passed **882 tests** across **80 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
+The public build passed **899 tests** across **81 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
 
 | TypeScript | Files | Physical lines | Code lines |
 |---|---:|---:|---:|
-| Runtime | 83 | 29,037 | 27,138 |
-| Tests and helpers | 81 | 22,576 | 21,648 |
-| **Total** | **164** | **51,613** | **48,786** |
+| Runtime | 85 | 29,609 | 27,681 |
+| Tests and helpers | 82 | 23,030 | 22,092 |
+| **Total** | **167** | **52,639** | **49,773** |
 
 ## Credits
 

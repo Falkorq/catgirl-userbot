@@ -44,6 +44,31 @@ Merge these keys under `channels.telegram-userbot`. The sample lets one person a
 | `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. |
 | `always` | Consider every admitted message. The agent can still choose silence. | Рассматривать все разрешённые сообщения. Юки всё ещё может промолчать. |
 
+## Stickers after a reply
+
+To let Yuki add a sticker after a short reply in a regular group, merge these fields into that group's numeric entry. Keep the existing sender list and moderation setting. This option is off by default and does not let Yuki start a conversation.
+
+Чтобы Юки иногда добавляла стикер после короткого ответа, добавь эти поля в настройки конкретной группы по её числовому ID. Сохрани список разрешённых участников и настройку модерации. По умолчанию эта функция выключена. Она не даёт Юки права начинать разговор.
+
+```json
+{
+  "requireMention": false,
+  "participation": "always",
+  "replyToChannelComments": false,
+  "expressiveStickers": true
+}
+```
+
+Yuki waits for Telegram to confirm the text, then pauses. A new message in the thread cancels the follow-up. Local counters distinguish requested stickers from automatic follow-ups and keep ambiguous requests separate.
+
+Юки ждёт подтверждения доставки текста и делает паузу. Новое сообщение в ветке отменяет стикер. В статистике отдельно учитываются стикеры по просьбе, автоматические дополнения к ответу и неоднозначные случаи.
+
+## Video previews
+
+For a 3×3 contact sheet, install FFmpeg with `ffprobe` on the gateway host. On Linux the plugin calls `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`. On other platforms it uses `PATH`. The plugin samples supported MP4, MOV and M4V clips up to five minutes long and up to 25 MiB, subject to `maxInboundMediaBytes`. A vision model receives the sheet or, if decoding fails, an available Telegram thumbnail. This step does not process audio.
+
+Для коллажа 3×3 установи FFmpeg с `ffprobe` на машине шлюза. В Linux плагин ищет обе программы в `/usr/bin`, на других системах использует `PATH`. Для поддерживаемых MP4, MOV и M4V действуют ограничения в пять минут и 25 МиБ с учётом `maxInboundMediaBytes`. Если получить кадры не удалось, Юки попробует передать модели обложку из Telegram. Этот этап не обрабатывает звук.
+
 ## Memory and initiative
 
 Place the following under `channels.telegram-userbot` **after** testing a DM, replacing both IDs. Only opt in people who expect Yuki to contact them. A new contact needs a separate `introductions` entry to receive an initial greeting. Leave this list empty if you only want existing conversations.

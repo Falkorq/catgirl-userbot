@@ -1,4 +1,4 @@
-import type { Api } from "telegram"
+import { Api } from "telegram"
 
 import { batchKey, localReplyId } from "./inbound-turns.js"
 import { isQuestion } from "./questions.js"
@@ -58,10 +58,10 @@ export function createNameCorrectionTracker() {
 	}
 }
 
-function plainText(message?: Api.Message, sameParent = false): string {
+function plainText(message?: Api.Message, sameParent = false, linkedPost = false): string {
 	if (
 		!message ||
-		message.media ||
+		(message.media && !(linkedPost && message.media instanceof Api.MessageMediaWebPage)) ||
 		message.groupedId ||
 		message.fwdFrom ||
 		(message.replyTo &&
@@ -71,7 +71,14 @@ function plainText(message?: Api.Message, sameParent = false): string {
 		message.viaBotId
 	)
 		return ""
-	if (message.entities?.length) return ""
+	if (
+		message.entities?.some(
+			(e) =>
+				!linkedPost ||
+				!(e instanceof Api.MessageEntityUrl || e instanceof Api.MessageEntityTextUrl),
+		)
+	)
+		return ""
 	return message.message?.trim() ?? ""
 }
 
@@ -97,15 +104,19 @@ function incomplete(raw: string): boolean {
 	return leadIn.test(text) || dangling.test(text) || /[\p{L}\d][,:]$/u.test(text)
 }
 
-function safeFragment(message?: Api.Message, sameParent = false): string {
-	const text = plainText(message, sameParent)
+function safeFragment(message?: Api.Message, sameParent = false, linkedPost = false): string {
+	const text = plainText(message, sameParent, linkedPost)
 	if (!text || text.startsWith("/") || (/^[>«“"\x60]/u.test(text) && !mistypedOpener(text)))
 		return ""
 	return text
 }
 
 /** A timer is not evidence that two different requests belong to the same turn. */
-export function breakTextBatch(pending: Api.Message[], message: Api.Message): boolean {
+export function breakTextBatch(
+	pending: Api.Message[],
+	message: Api.Message,
+	linkedPost = false,
+): boolean {
 	const last = pending.at(-1)
 	if (!last) return false
 	if (
@@ -118,8 +129,8 @@ export function breakTextBatch(pending: Api.Message[], message: Api.Message): bo
 		!!localReplyId(last) &&
 		localReplyId(last) === localReplyId(message) &&
 		last.replyTo?.replyToTopId === message.replyTo?.replyToTopId
-	const before = safeFragment(last, sameParent)
-	const after = safeFragment(message, sameParent)
+	const before = safeFragment(last, sameParent, linkedPost)
+	const after = safeFragment(message, sameParent, linkedPost)
 	if (!before || !after) return true
 	if (pending.reduce((len, part) => len + (part.message?.length ?? 0), after.length) > 2400)
 		return true
@@ -135,7 +146,7 @@ export function breakTextBatch(pending: Api.Message[], message: Api.Message): bo
 	if (separateTopic.test(next)) return true
 	if (tail.test(next) || /^(?:или (?:нет|как)|точнее|в смысле|то есть)(?=[\s,?!]|$)/iu.test(next))
 		return false
-	const prior = withoutCall(pending.map((m) => plainText(m, sameParent)).join(" "))
+	const prior = withoutCall(pending.map((m) => plainText(m, sameParent, linkedPost)).join(" "))
 	const priorRequest = isQuestion(prior) || requestStart.test(prior)
 	if (!priorRequest) return false
 	return (

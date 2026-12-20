@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { localHour } from "./character.js"
 import { isChatAllowed, isGroupSenderAllowed, type PluginConfig } from "./config.js"
 import type { Choice, Opening } from "./initiative-model.js"
+import { automaticPublication, type Edition, editorSender } from "./publications.js"
 import {
 	interestSubject,
 	negativePreference,
@@ -39,7 +40,7 @@ type Ledger = {
 	considered: Record<string, number>
 }
 export type Scope = { chatId: string; senderId: string; threadId?: number }
-type Target = Scope & { replyToId?: number }
+type Target = Scope & { replyToId?: number; edition?: Edition }
 type Candidate = { target: Target; opening: Opening; key: string; score: number; topic?: NewsTopic }
 type Options = {
 	workspaceDir: string
@@ -54,6 +55,7 @@ type Options = {
 	newsTopic: (text: string) => NewsTopic | undefined
 	search: (topic: NewsTopic, usedUrls: string[], now: Date) => Promise<VerifiedNews | undefined>
 	decide: (opening: Opening) => Promise<Choice>
+	prepareEdition?: (id: string, at: number) => Promise<Edition | undefined>
 	deliver: (
 		target: Target,
 		choice: Exclude<Choice, { kind: "silence" }>,
@@ -64,6 +66,7 @@ type Options = {
 }
 export function autonomyAllowed(config: PluginConfig, { chatId, senderId }: Scope) {
 	const a = config.autonomy
+	if (senderId === editorSender) return automaticPublication(config, chatId)
 	return (
 		!!a?.enabled &&
 		a.chats.includes(chatId) &&
@@ -167,7 +170,7 @@ export async function openAutonomy(o: Options) {
 	}
 	function activity(chatId: string, at = now().getTime()) {
 		rev.set(chatId, (rev.get(chatId) ?? 0) + 1)
-		if (!o.config.autonomy.chats.includes(chatId)) return
+		if (!o.config.autonomy.chats.includes(chatId) && !automaticPublication(o.config, chatId)) return
 		if (!chatId.startsWith("-")) add(state.known, chatId)
 		const prev = state.last[chatId] ?? 0
 		state.last[chatId] = Math.max(prev, at)
@@ -202,7 +205,27 @@ export async function openAutonomy(o: Options) {
 		const daily = charged.filter((r) => moscowDay(r.at) === today)
 		if (daily.length >= 4 || charged.some((r) => at - r.at < 90 * minute)) return []
 		const result: Candidate[] = []
+		if (o.prepareEdition)
+			for (const pub of o.config.publications ?? []) {
+				const chatId = pub.id
+				const target = { chatId, senderId: editorSender }
+				if (
+					!allowed(target) ||
+					localHour(new Date(at)) < (pub.style === "main" ? 14 : 11) ||
+					daily.some((r) => r.chat === chatId) ||
+					at - (state.considered[chatId] ?? 0) < 3 * hour ||
+					at - (state.last[chatId] ?? 0) < hour
+				)
+					continue
+				result.push({
+					target,
+					opening: { group: true, reason: "editorial", mood: "" },
+					key: hash(chatId, today, "editorial"),
+					score: 55,
+				})
+			}
 		for (const chatId of o.config.autonomy.chats) {
+			if (o.config.publications?.some((p) => p.id === chatId)) continue
 			const group = chatId.startsWith("-")
 			const owner = chatId === o.config.prioritySenders?.owner
 			const history = charged.filter((r) => r.chat === chatId)
@@ -375,6 +398,12 @@ export async function openAutonomy(o: Options) {
 		state.considered[chat] = at
 		await save()
 		if (!current()) return
+		if (opening.reason === "editorial") {
+			const draft = await o.prepareEdition?.(chat, at)
+			if (!draft || !current()) return
+			target.edition = draft
+			opening.edition = { style: draft.style, topic: draft.topic }
+		}
 		const search = o.config.backgroundSearch
 		const topic = choice.topic
 		if (

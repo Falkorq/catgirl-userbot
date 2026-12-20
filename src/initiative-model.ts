@@ -1,9 +1,11 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/core"
 import { casualReply } from "./chat-style.js"
+import { type Edition, editorialPrompt, safeEdition } from "./publications.js"
 import type { VerifiedNews } from "./yuki-news.js"
 
 export type Opening = {
-	reason: "introduction" | "plan" | "joke" | "interest" | "reunion" | "own" | "news"
+	reason: "introduction" | "plan" | "joke" | "interest" | "reunion" | "own" | "news" | "editorial"
+	edition?: Pick<Edition, "style" | "topic">
 	group: boolean
 	hoursAway?: number
 	note?: string
@@ -70,6 +72,10 @@ export function parseChoice(raw: string, opening: Opening): Choice {
 	)
 		return quiet
 	const line = casualReply(text, "чат")
+	if (opening.reason === "editorial")
+		return opening.edition && !opening.news && safeEdition(line)
+			? { kind: "text", text: line }
+			: quiet
 	if (opening.news) {
 		if (
 			opening.reason !== "news" ||
@@ -91,7 +97,7 @@ export async function decideOpening(
 	const answer = await runtime.llm.complete({
 		agentId: "userbot",
 		purpose: "yuki-initiative",
-		systemPrompt: rules,
+		systemPrompt: opening.reason === "editorial" ? editorialPrompt : rules,
 		messages: [
 			{
 				role: "user",

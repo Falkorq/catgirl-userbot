@@ -23,6 +23,14 @@ import {
 	postSource,
 	verifyPostLink,
 } from "./post-comments.js"
+import {
+	automaticPublication,
+	type Edition,
+	editorSender,
+	publicationFor,
+	safeEdition,
+	verifiedPublisher,
+} from "./publications.js"
 import { selectStickerRequest } from "./sticker-request.js"
 import { formatTelegramTarget } from "./targets.js"
 
@@ -33,6 +41,7 @@ type PayloadContext = Parameters<NonNullable<ChannelOutboundAdapter["sendPayload
 type Content = { kind: "text"; text: string } | { kind: "sticker"; emoji: string }
 export type AutonomousDeliveryResult = "sent" | "skipped" | "unknown" | "failed"
 export interface AutonomousDelivery {
+	edition?: Edition
 	cfg: OpenClawConfig
 	config: PluginConfig
 	accountId: string
@@ -113,6 +122,24 @@ type DeliveryPurpose = "initiative" | "requested-review" | PostGrant
 function current(p: AutonomousDelivery, purpose: DeliveryPurpose): boolean {
 	const { chatId, senderId, threadId, replyToId, config, signal } = p
 	const group = chatId.startsWith("-")
+	if (p.edition || senderId === editorSender) {
+		const pub = publicationFor(config, chatId)
+		return (
+			purpose === "initiative" &&
+			!!pub &&
+			!!p.edition &&
+			pub.style === p.edition.style &&
+			senderId === editorSender &&
+			automaticPublication(config, chatId) &&
+			!signal.aborted &&
+			p.client.connected !== false &&
+			p.stillCurrent() &&
+			threadId === undefined &&
+			replyToId === undefined &&
+			p.content.kind === "text" &&
+			safeEdition(p.content.text)
+		)
+	}
 	if (
 		signal.aborted ||
 		p.client.connected === false ||
@@ -281,6 +308,12 @@ export async function deliverAutonomousPayload(ctx: PayloadContext) {
 			})
 	if (!Number.isSafeInteger(sent?.id) || sent.id <= 0)
 		throw new Error("Unconfirmed autonomous delivery")
+	if (
+		p.edition &&
+		sent.peerId &&
+		(!(sent.peerId instanceof Api.PeerChannel) || `-100${sent.peerId.channelId}` !== p.chatId)
+	)
+		throw Error("Unconfirmed publication target")
 	if (typeof grant.purpose === "object") {
 		if (
 			sent.peerId &&
@@ -370,15 +403,17 @@ async function sendChecked(
 		if (!peer || !current(p, purpose)) return "skipped"
 		const entity = await raceWithAbort(client.getEntity(peer), preflight).catch(() => undefined)
 		if (
-			group
-				? !activeGroup(entity, chatId) ||
-					(threadId !== undefined && !(entity instanceof Api.Channel && entity.forum))
-				: !(entity instanceof Api.User) ||
-					entity.bot ||
-					entity.self ||
-					entity.deleted ||
-					entity.min ||
-					String(entity.id) !== chatId
+			p.edition
+				? !verifiedPublisher(entity, publicationFor(p.config, chatId)!)
+				: group
+					? !activeGroup(entity, chatId) ||
+						(threadId !== undefined && !(entity instanceof Api.Channel && entity.forum))
+					: !(entity instanceof Api.User) ||
+						entity.bot ||
+						entity.self ||
+						entity.deleted ||
+						entity.min ||
+						String(entity.id) !== chatId
 		)
 			return "skipped"
 		if (!current(p, purpose)) return "skipped"
@@ -433,6 +468,7 @@ async function sendChecked(
 				() => undefined,
 			)
 			if (!tail || tail.length > 1) return "skipped"
+			if (p.edition && (tail[0]?.id ?? 0) !== p.edition.tail) return "skipped"
 			if (tail.length) {
 				const seconds = tail[0]?.date
 				if (

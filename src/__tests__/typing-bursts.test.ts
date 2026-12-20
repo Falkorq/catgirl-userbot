@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import type { Api } from "telegram"
+import { Api } from "telegram"
 
 import {
 	breakTextBatch,
@@ -21,6 +21,29 @@ function batch(...texts: string[]): Api.Message[] {
 }
 
 describe("typing bursts", () => {
+	it("keeps a configured post preview with its operator's request in either order", () => {
+		const request = message("юки поправь подпись")
+		const url = "https://t.me/main_feed/42"
+		const preview = message(url, {
+			media: new Api.MessageMediaWebPage({} as never),
+			entities: [new Api.MessageEntityUrl({ offset: 0, length: url.length })],
+		})
+		assert.equal(breakTextBatch([request], preview, true), false)
+		assert.equal(breakTextBatch([preview], request, true), false)
+		assert.equal(breakTextBatch([request], preview), true)
+		assert.equal(breakTextBatch([preview], message("обнови", { senderId: 99 }), true), true)
+		assert.equal(breakTextBatch([preview], message("обнови", { fwdFrom: {} }), true), true)
+		assert.equal(
+			breakTextBatch(
+				[request],
+				message("пост", {
+					entities: [new Api.MessageEntityTextUrl({ offset: 0, length: 4, url })],
+				}),
+				true,
+			),
+			false,
+		)
+	})
 	it("waits for a dependent fragment, not every short remark", () => {
 		for (const prefix of [
 			"Юки, а можешь",

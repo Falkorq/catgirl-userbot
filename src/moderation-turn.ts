@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { chatIdsMatch, isGroupChatAllowed, type PluginConfig } from "./config.js"
 import { parseDurationSeconds } from "./group-commands.js"
+import type { GroupOperation } from "./group-operations.js"
 import type { LinkedReply } from "./link-receipt.js"
 import {
 	isGroupModerationEnabled,
@@ -17,6 +18,7 @@ export const moderationTurn = new AsyncLocalStorage<{
 	disabled: boolean
 	chatOnly?: boolean
 	acknowledgment?: boolean
+	groupOperation?: GroupOperation
 	stickerIntent?: "requested" | "unclear" | "model"
 	commentReplyId?: number
 	accountId?: string

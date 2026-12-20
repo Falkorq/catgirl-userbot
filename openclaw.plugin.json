@@ -201,6 +201,40 @@
             "type": "string"
           }
         }
+      },
+      "groupOperations": {
+        "type": "boolean"
+      },
+      "publications": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "handle",
+            "style",
+            "automatic"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "handle": {
+              "type": "string"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "main",
+                "casual"
+              ]
+            },
+            "automatic": {
+              "type": "boolean"
+            }
+          }
+        }
       }
     }
   },
@@ -396,6 +430,40 @@
               },
               "moderator": {
                 "type": "string"
+              }
+            }
+          },
+          "groupOperations": {
+            "type": "boolean"
+          },
+          "publications": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "handle",
+                "style",
+                "automatic"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "handle": {
+                  "type": "string"
+                },
+                "style": {
+                  "type": "string",
+                  "enum": [
+                    "main",
+                    "casual"
+                  ]
+                },
+                "automatic": {
+                  "type": "boolean"
+                }
               }
             }
           }

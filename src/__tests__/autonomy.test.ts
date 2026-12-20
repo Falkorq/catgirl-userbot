@@ -90,6 +90,39 @@ async function setup(t: TestContext) {
 		searches: () => searches,
 	}
 }
+it("shares the account budget with both separate editorial destinations, with no repost on restart", async (t) => {
+	const { options, config, clock, sent, decisions } = await setup(t)
+	config.autonomy.chats = []
+	config.publications = [
+		{ id: "-10011111", handle: "mytest", style: "casual", automatic: true },
+		{ id: "-10022222", handle: "mymain", style: "main", automatic: true },
+	]
+	options.prepareEdition = async (id) => ({
+		tail: 12,
+		style: id === "-10011111" ? "casual" : "main",
+		topic: "подбор звука",
+	})
+	const a = await openAutonomy(options)
+	await a.tick()
+	assert.equal(sent.length, 0)
+	clock.at = ten + hour
+	await a.tick()
+	assert.equal(decisions[0].reason, "editorial")
+	assert.equal(sent[0].chatId, "-10011111")
+	await a.flush()
+	clock.at = ten + 4 * hour
+	const b = await openAutonomy(options)
+	await b.tick()
+	assert.equal(sent[1].chatId, "-10022222")
+	clock.at = ten + 9 * hour
+	await b.tick()
+	assert.equal(sent.length, 2)
+	config.autonomy.enabled = false
+	clock.at = ten + 27 * hour
+	await b.tick()
+	assert.equal(sent.length, 2)
+	await b.flush()
+})
 it("uses scoped interests and never turns a historical plan into a reminder", async (t) => {
 	const { options, contact, decisions, config } = await setup(t)
 	config.autonomy.chats = ["7"]

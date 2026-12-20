@@ -144,6 +144,39 @@ const send: typeof sendDurableMessageBatch = async (b) => {
 }
 const noBatch: typeof sendDurableMessageBatch = async () => assert.fail("no durable batch expected")
 
+it("binds a standalone channel publication to the verified broadcast, new-post check, role and original grant", async () => {
+	const { p, sent } = setup(true)
+	p.config.publications = [{ id: group, handle: "my_edits", style: "main", automatic: true }]
+	delete p.config.groups[group]
+	p.senderId = "channel-editor"
+	p.threadId = undefined
+	p.edition = { style: "main", topic: "редактор", tail: 56 }
+	p.content = { kind: "text", text: "ещё один кадр и в бит" }
+	const fake = p.client as unknown as { getEntity: () => Promise<Api.Channel> }
+	fake.getEntity = async () =>
+		chat({
+			broadcast: true,
+			megagroup: false,
+			username: "my_edits",
+			adminRights: new Api.ChatAdminRights({ postMessages: true }),
+		})
+	assert.equal(await sendAutonomousMessage(p, send), "sent")
+	assert.equal(sent.length, 1)
+	p.edition.tail = 57
+	assert.equal(await sendAutonomousMessage(p, noBatch), "skipped")
+	p.edition.tail = 56
+	fake.getEntity = async () =>
+		chat({
+			broadcast: true,
+			megagroup: false,
+			username: "my_edits",
+			adminRights: new Api.ChatAdminRights({ deleteMessages: true }),
+		})
+	assert.equal(await sendAutonomousMessage(p, noBatch), "skipped")
+	p.senderId = "7"
+	assert.equal(await sendAutonomousMessage(p, noBatch), "skipped")
+	assert.equal(sent.length, 1)
+})
 function discussion() {
 	const fixture = setup(true)
 	const { p } = fixture

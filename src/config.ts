@@ -2,6 +2,34 @@ export type DmPolicy = "pairing" | "allowlist" | "open" | "disabled"
 export type GroupPolicy = "open" | "allowlist" | "disabled"
 export type GroupParticipation = "mention" | "smart" | "always"
 export type PriorityRole = "owner" | "reviewer" | "moderator"
+export type Publication = {
+	id: string
+	handle: string
+	style: "main" | "casual"
+	automatic: boolean
+}
+function publications(value: unknown): Publication[] {
+	if (!Array.isArray(value)) return []
+	const valid: Publication[] = []
+	for (const item of value) {
+		if (
+			!item ||
+			typeof item !== "object" ||
+			typeof item.id !== "string" ||
+			!/^-100[1-9]\d{3,12}$/.test(item.id) ||
+			!Number.isSafeInteger(Number(item.id)) ||
+			typeof item.handle !== "string" ||
+			!/^[a-z][a-z0-9_]{3,31}$/i.test(item.handle) ||
+			!["main", "casual"].includes(item.style)
+		)
+			continue
+		const handle = item.handle.toLowerCase()
+		if (valid.some((p) => p.id === item.id || p.handle === handle || p.style === item.style))
+			return []
+		valid.push({ id: item.id, handle, style: item.style, automatic: item.automatic === true })
+	}
+	return valid
+}
 
 export interface GroupConfig {
 	/** Only respond when mentioned (default: true for groups). */
@@ -55,6 +83,8 @@ export interface ConversationsConfig {
 }
 
 export interface PluginConfig {
+	groupOperations?: boolean
+	publications?: Publication[]
 	autonomy: {
 		enabled: boolean
 		chats: string[]
@@ -283,6 +313,8 @@ export function resolveConfig(raw: Record<string, any>): PluginConfig {
 
 	return {
 		apiId: Number(raw.apiId),
+		groupOperations: raw.groupOperations === true,
+		publications: publications(raw.publications),
 		autonomy: {
 			enabled: raw.autonomy?.enabled === true,
 			chats: normalizeList(raw.autonomy?.chats, []).filter((id) => /^-?[1-9]\d*$/.test(id)),

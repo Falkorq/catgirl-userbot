@@ -77,6 +77,8 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 4000) 
 }
 
 type RoomPolicy = {
+	publicationTest?: boolean
+	groupOperations?: boolean
 	warnOnClarificationBy?: "moderator"
 	silentSelfWarn?: boolean
 	ignoredBotCommands?: string[]
@@ -110,6 +112,7 @@ async function start(
 	let staleOnce = typeof spamScenario === "object" && spamScenario.staleOnce
 	const staffActions: string[] = []
 	const profileCalls: string[] = []
+	const boundPosts: number[] = []
 	const discussion =
 		replyToChannelComments === undefined && !crocodile ? undefined : discussionFixture()
 	const bot = new Api.User({
@@ -187,6 +190,7 @@ async function start(
 		channels: {
 			[channel]: {
 				apiId: 1,
+				groupOperations: roomPolicy.groupOperations,
 				apiHash: "fixture",
 				sessionString: "fixture",
 				prioritySenders,
@@ -209,6 +213,13 @@ async function start(
 		},
 	}
 	const accountId = "social-test"
+	const publications = roomPolicy.publicationTest
+		? [
+				{ id: "-10022222", handle: "my_edits", style: "main", automatic: true },
+				{ id: "-10033333", handle: "my_fun", style: "casual", automatic: true },
+			]
+		: []
+	if (roomPolicy.publicationTest) Object.assign(cfg.channels[channel], { publications })
 	if (seedGift && discussion) {
 		const c = await openCompanyMemory({ workspaceDir: workspace, accountId, retentionDays: 180 })
 		await c.manage({
@@ -256,6 +267,8 @@ async function start(
 	let sequence = 100
 	const client = {
 		connected: true,
+		downloadMedia: async () => Buffer.from([255, 216, 255, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+		uploadFile: async () => new Api.InputFile({} as never),
 		getDialogs: async () => [],
 		getMe: async () => new Api.User({ id: bigInt(99), firstName: "Юки", username: "test_yuki" }),
 		getInputEntity: async (peer: unknown) =>
@@ -270,6 +283,14 @@ async function start(
 						? new Api.InputPeerUser({ userId: peer.userId, accessHash: bigInt.one })
 						: inputChat,
 		getEntity: async (peer: unknown) => {
+			if (roomPolicy.publicationTest && peer === "@my_edits")
+				return new Api.Channel({
+					broadcast: true,
+					id: bigInt(22222),
+					username: "my_edits",
+					accessHash: bigInt.one,
+					creator: true,
+				} as never)
 			if (cleanSpamAfterBan && peer === "17") return bannedAuthor
 			if ((deleteAdminBotByReply || crocodile || cleanSpamAfterBan) && discussion) {
 				if (
@@ -316,6 +337,10 @@ async function start(
 		},
 		removeEventHandler: () => {},
 		invoke: async (rpc: { className: string }) => {
+			if (roomPolicy.groupOperations && rpc instanceof Api.photos.UploadProfilePhoto) {
+				profileCalls.push("set-photo")
+				return new Api.photos.Photo({ photo: new Api.Photo({ id: bigInt(1) } as never), users: [] })
+			}
 			if (roomPolicy.banMarkedPersonalChannel && rpc instanceof Api.users.GetFullUser) {
 				profileCalls.push(rpc.className)
 				assert.ok(rpc.id instanceof Api.InputUser)
@@ -472,6 +497,14 @@ async function start(
 			return [new Api.messages.AffectedMessages({ pts: 1, ptsCount: ids.length })]
 		},
 		sendMessage: async (peer: unknown, options: { message: string; replyTo: number }) => {
+			if (
+				roomPolicy.publicationTest &&
+				peer instanceof Api.InputPeerChannel &&
+				String(peer.channelId) === "22222"
+			) {
+				profileCalls.push(options.message)
+				return { id: 1234, chatId: "-10022222" }
+			}
 			if (spamScenario !== "staff") return actions.push("sendMessage")
 			assert.equal(peer, inputChat)
 			staffActions.push(`reply ${options.replyTo} ${options.message}`)
@@ -485,6 +518,19 @@ async function start(
 		destroy: async () => {},
 	} as unknown as TelegramClient
 	const guess: PluginRuntime["llm"]["complete"] = async (request) => {
+		if (roomPolicy.publicationTest) {
+			assert.equal(request.purpose, "yuki-requested-publication")
+			return {
+				agentId: "userbot",
+				provider: "opencode-go",
+				model: "deepseek-v4.1-flash",
+				execution: { mode: "direct-provider", owner: { kind: "provider", id: "opencode-go" } },
+				text: JSON.stringify({ text: "рендер опять убежал на кадр" }),
+				usage: {},
+				stopReason: "stop",
+				audit: { caller: { kind: "plugin" } },
+			}
+		}
 		assert.equal(request.purpose, "yuki-crocodile-guess")
 		const clue = JSON.parse(request.messages[0].content) as (typeof gamePrompts)[number]
 		gamePrompts.push(clue)
@@ -501,7 +547,7 @@ async function start(
 	}
 	setTelegramUserbotRuntime({
 		config: { current: () => cfg },
-		...(crocodile ? { llm: { complete: guess } } : {}),
+		...(crocodile || roomPolicy.publicationTest ? { llm: { complete: guess } } : {}),
 		channel: {
 			media: {
 				saveMediaBuffer: async (
@@ -528,6 +574,8 @@ async function start(
 		async () => client,
 		async ({ ctxPayload, deliver }) => {
 			turns.push(ctxPayload as unknown as Record<string, unknown>)
+			const ref = moderationTurn.getStore()?.groupOperation?.postRef
+			if (ref) boundPosts.push(ref.messageId)
 			if (
 				typeof spamScenario === "object" &&
 				ctxPayload.RawBody === spamScenario.trigger &&
@@ -671,7 +719,7 @@ async function start(
 			native.push(formattingEntities)
 			quoted.push(replyToId)
 			topics.push(threadId)
-			if ((crocodile || cleanSpamAfterBan) && discussion) {
+			if ((crocodile || cleanSpamAfterBan || roomPolicy.publicationTest) && discussion) {
 				discussion.rows.set(
 					messageId,
 					new Api.Message({
@@ -704,13 +752,15 @@ async function start(
 	)
 	const config = resolveConfig({
 		prioritySenders,
+		publications,
+		groupOperations: roomPolicy.groupOperations,
 		replyPacing: {
 			enabled: pacing,
 			...(discussion ? { maxGroupSec: 0, ...(direct ? { maxDirectSec: 0 } : {}) } : {}),
 		},
 		socialMemory: { enabled: memory },
 		autonomy: { enabled: memory, chats: [chat] },
-		allowFrom: direct ? ["7", "8"] : [],
+		allowFrom: direct || roomPolicy.groupOperations ? ["7", "8"] : [],
 		mediaRetentionDays: 0,
 		inboundDebounceMs: debounceMs,
 		groups: direct
@@ -795,6 +845,7 @@ async function start(
 		checkedBans,
 		staffActions,
 		profileCalls,
+		boundPosts,
 		moderationStore: () => loadModerationStore(resolveModerationPaths(cfg as never).statePath),
 		rows: discussion?.rows,
 		expressions,
@@ -818,6 +869,118 @@ async function start(
 	}
 }
 
+it("completes the group channel choice across two operators, chatter and a replay without a generic tool loop", async (t) => {
+	const f = await start(
+		t,
+		["7", "8"],
+		true,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		0,
+		false,
+		true,
+		false,
+		false,
+		false,
+		false,
+		false,
+		{ groupOperations: true, publicationTest: true },
+	)
+	await f.inbound(7, "юки запости шутку в канал студии")
+	assert.match(f.sent[0], /основной.*щитпост/iu)
+	assert.equal(f.sent.length, 1)
+	assert.equal(f.profileCalls.length, 0)
+	await f.inbound(33, "в основной", replyTo(102))
+	assert.equal(f.profileCalls.length, 0)
+	await f.inbound(8, "хихихи")
+	await f.inbound(8, "в основной", replyTo(102))
+	assert.deepEqual(f.profileCalls, ["рендер опять убежал на кадр"])
+	assert.equal(f.sent.at(-1), "запостила в основной")
+	await f.inbound(8, "в основной", replyTo(102))
+	assert.equal(f.profileCalls.length, 1)
+})
+it("keeps a posted message address on a receipt, link or hidden URL and forwards free-form edits to the model", async (t) => {
+	const f = await start(
+		t,
+		["7", "8"],
+		false,
+		false,
+		70,
+		undefined,
+		false,
+		false,
+		1,
+		false,
+		true,
+		false,
+		false,
+		false,
+		false,
+		false,
+		{ groupOperations: true, publicationTest: true },
+	)
+	await f.inbound(7, "юки опубликуй в @my_edits: рендер опять убежал на кадр")
+	assert.equal(f.sent.length, 1)
+	await f.inbound(7, "ой последнее предложение покороче сделай", replyTo(102))
+	assert.deepEqual(f.boundPosts, [1234])
+	await f.inbound(8, "а теперь перепиши концовку", replyTo(102))
+	assert.deepEqual(f.boundPosts, [1234])
+	await f.inbound(7, "как тебе концовка? https://t.me/my_edits/31")
+	assert.deepEqual(f.boundPosts, [1234, 31])
+	await f.inbound(7, "юки переведи подпись этого поста и обнови её", {
+		entities: [
+			new Api.MessageEntityTextUrl({ offset: 28, length: 5, url: "https://t.me/my_edits/32" }),
+		],
+	})
+	assert.deepEqual(f.boundPosts, [1234, 31, 32])
+	assert.match(String(f.turns.at(-1)?.GroupSystemPrompt), /read-post.*edit-post/su)
+	await f.inbound(33, "юки перепиши конец https://t.me/my_edits/33")
+	assert.deepEqual(f.boundPosts, [1234, 31, 32])
+	const request = "юки последнюю строчку покороче бы"
+	const link = "https://t.me/my_edits/34"
+	const before = f.turns.length
+	const first = await f.push(7, request)
+	const second = await f.push(7, link, {
+		media: new Api.MessageMediaWebPage({ webpage: new Api.WebPageEmpty({ id: bigInt.one }) }),
+		entities: [new Api.MessageEntityUrl({ offset: 0, length: link.length })],
+	})
+	await Promise.all([f.checkpoint(first), f.checkpoint(second)])
+	assert.equal(f.turns.length, before + 1)
+	assert.equal(f.turns.at(-1)?.RawBody, [request, link].join("\n"))
+	assert.deepEqual(f.boundPosts, [1234, 31, 32, 34])
+	assert.equal(f.profileCalls.length, 1, "no automatic second publication")
+})
+it("handles an authorized group photo in the live gateway without granting profile access to other members or forwarded orders", async (t) => {
+	const f = await start(
+		t,
+		["7", "8"],
+		false,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		0,
+		undefined,
+		true,
+		false,
+		false,
+		true,
+		false,
+		false,
+		{ groupOperations: true },
+	)
+	const media = new Api.MessageMediaPhoto({ photo: new Api.Photo({ id: bigInt(5) } as never) })
+	await f.inbound(8, "юки поставь на аву", { media })
+	assert.deepEqual(f.profileCalls, ["set-photo"])
+	assert.deepEqual(f.sent, ["поставила на аву"])
+	await f.inbound(32, "юки поставь на аву", { media })
+	await f.inbound(8, "юки поставь на аву", { media, fwdFrom: {} })
+	assert.deepEqual(f.profileCalls, ["set-photo"])
+})
 function startDiscussion(t: TestContext, enabled = true, pacing = false) {
 	// A zero smart threshold lets us distinguish a deliberate skip from a low score.
 	return start(t, ["7"], true, false, 0, undefined, false, pacing, 0, enabled)

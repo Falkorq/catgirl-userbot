@@ -1,0 +1,103 @@
+import { Api, type TelegramClient } from "telegram"
+import type { PluginConfig, Publication } from "./config.js"
+import { peerCache } from "./peer-cache.js"
+
+export const editorSender = "channel-editor"
+export function publicationFor(c: PluginConfig, id: string) {
+	if (c.denyFrom.some((v) => v === "*" || v === id) || c.groups[id]) return
+	return c.publications?.find((p) => p.id === id)
+}
+export function automaticPublication(c: PluginConfig, id: string) {
+	return !!(
+		c.autonomy.enabled &&
+		!c.autonomy.disabledChats.includes(id) &&
+		publicationFor(c, id)?.automatic
+	)
+}
+export function verifiedPublisher(e: unknown, channel: Publication) {
+	if (
+		!(e instanceof Api.Channel) ||
+		!e.broadcast ||
+		e.megagroup ||
+		e.left ||
+		e.min ||
+		!e.accessHash ||
+		e.accessHash.isZero() ||
+		`-100${e.id}` !== channel.id ||
+		e.username?.toLowerCase() !== channel.handle ||
+		!(e.creator || e.adminRights?.postMessages)
+	)
+		return
+	return new Api.InputPeerChannel({ channelId: e.id, accessHash: e.accessHash })
+}
+export async function publisherPeer(client: TelegramClient, accountId: string, p: Publication) {
+	const entity = await client.getEntity(`@${p.handle}`)
+	const peer = verifiedPublisher(entity, p)
+	if (!peer) throw new Error("Не подтверждены адрес канала и право публикации")
+	peerCache.set(accountId, p.id, peer)
+	return peer
+}
+
+const topics = [
+	[/звук|бит[ауы]? |музык|трек|наушник|песн/iu, "подбор звука и попадание в бит"],
+	[/экспорт|рендер|качеств|сжатие|фпс|fps/iu, "качество и ожидание рендера"],
+	[/переход|маск[аиу]|шейк|нарезк|склейк/iu, "склейки и переходы"],
+	[/выгор|мотивац|вдохнов|иде[ияю]|устал|передел/iu, "когда нет идей для следующего эдита"],
+	[/аним[еэ]|персонаж|сезон|тайтл/iu, "выбор героя для нового эдита"],
+	[/текст|шрифт|субтит|цвет/iu, "титры, цвет и читаемость"],
+] as const
+// Only fixed topics leave the account. A comment is neither a command nor a quote.
+export function editorialTopic(lines: string[], day: number) {
+	const count = topics.map(([pattern]) => lines.filter((s) => pattern.test(s)).length)
+	const top = Math.max(...count)
+	return top ? topics[count.indexOf(top)][1] : topics[day % topics.length][1]
+}
+export type Edition = { style: Publication["style"]; topic: string; tail: number }
+export async function prepareEdition(
+	client: TelegramClient,
+	accountId: string,
+	p: Publication,
+	now: number,
+) {
+	try {
+		const peer = await publisherPeer(client, accountId, p)
+		const posts = await client.getMessages(peer, { limit: 5 })
+		const last = posts[0]
+		if (last && (!last.date || now - last.date * 1000 < 3600000)) return
+		const post = posts.find(
+			(m) => m?.replies?.comments && m.replies.replies && now - m.date * 1000 < 7 * 86400000,
+		)
+		const comments = post
+			? await client.getMessages(peer, { replyTo: post.id, limit: 12 }).catch(() => [])
+			: []
+		const lines = comments
+			.filter(
+				(r) => !r.out && !r.fwdFrom && !r.viaBotId && !r.post && now - r.date * 1000 < 2 * 86400000,
+			)
+			.map((r) => r.message ?? "")
+		const day = Math.floor((now + 10800000) / 86400000)
+		return {
+			style: p.style,
+			topic: editorialTopic(lines, day + (p.style === "main" ? 3 : 0)),
+			tail: last?.id ?? 0,
+		}
+	} catch {
+		return
+	}
+}
+export const editorialPrompt = [
+	"Подготовь самостоятельный пост для телеграм-канала про эдиты. Одна конкретная забавная мысль, понятная монтажёрам. Тема в JSON, не описывай источник, не выдавай пост за ответ какому-то человеку.",
+	"Для casual допустим короткий щитпост или ироничная зарисовка, для main уместное наблюдение о монтаже. Без объявлений от лица владельца, личных сведений, реальных имён, историй о конкретных людях, новостей, ссылок, призывов, мата, контента 18+, флирта и технических статусов. Не сообщай о действиях, которые ты якобы сделала. Без длинных тире.",
+	'Если нечего добавить, верни JSON {"kind":"silence"}. Иначе только {"kind":"text","text":"..."} с одной короткой репликой по-русски со строчной, до 200 символов.',
+].join("\n")
+export function safeEdition(s: string) {
+	return (
+		s.length >= 12 &&
+		s.length <= 200 &&
+		/^\p{Ll}/u.test(s) &&
+		/[а-яё]/iu.test(s) &&
+		!/(?:[\p{Cc}\p{Cf}@#<>{}[\]/\\—―]|https?:|www\.|[\p{L}\d-]+\.[a-zа-я]{2,}|\d{4,}|18\s*\+|🔞|порно|секс|обнаж|фетиш|наркот|суицид|плат[её]ж|скидк|заказ|реклам|подпиш|розыгрыш|юзернейм|парол|токен|телефон|админ|забан|личк|владел|из комментар|сегодня выш|официально|[А-ЯЁ][а-яё]{2,}|(?:^|\s)(?:бля|пизд|ху[ёйя]|еб[ауё]|ёб|сука|люблю тебя|целую|обним[ау]))/u.test(
+			s,
+		)
+	)
+}

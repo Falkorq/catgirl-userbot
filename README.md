@@ -11,7 +11,7 @@ Yuki can remember who promised to finish a show, ask about it later, or let a si
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-2026.12.10-7059d4?style=flat-square)](openclaw.plugin.json)
 [![Telegram](https://img.shields.io/badge/Telegram-MTProto-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://core.telegram.org/api)
-[![Tests](https://img.shields.io/badge/tests-941_passed-238636?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-971_passed-238636?style=flat-square)](#verification)
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
@@ -85,6 +85,12 @@ Start with an empty allowlist. Add capabilities one at a time. Review the [confi
 | `prioritySenders` | Labels for verified `owner`, `reviewer` and `moderator` IDs. A label alone grants no permission. |
 | `replyPacing` | Budget for the typing delay. Time spent generating the first message counts toward the delay. |
 
+## When several people write at once
+
+Yuki can drop a stale aside and take a correction into account while typing. A sticker leaves the sender’s question in the queue. Cancelled drafts have a separate delivery status so Yuki can tell what the group actually saw. Links, code and timestamps use native Telegram formatting.
+
+[Turn handling](src/turn-freshness.ts) · [Delivery records](src/reply-evidence.ts) · [Formatting](src/telegram-format.ts)
+
 ## Memory
 
 A dedicated `userbot` agent, the binding's `per-channel-peer` scope and disabled cross-conversation recall separate DM histories. Workspace files can still be shared. Keep private details out of shared prompts and files.
@@ -110,6 +116,8 @@ Every five minutes the scheduler checks for an eligible event. A small, isolated
 ## Channel editing
 
 Send a post link and ask Yuki to shorten the caption, remove links or replace the photo. She reads the original and edits it in place. Reply to her confirmation within ten minutes to continue working on that post. For a virtual selfie, she uses her current Telegram profile picture.
+
+Reply to an approved draft with a request to publish it. Yuki checks the text and link targets against Telegram. If she sent the draft as several messages in one turn, she combines them into one post. Asking why a previous attempt failed opens a discussion of that attempt.
 
 [Channel setup](docs/configuration.md#channel-posts) · [Editor](src/channel-edit.ts) · [How Yuki identifies the post](src/channel-context.ts)
 
@@ -148,13 +156,13 @@ npm test
 npm run stats
 ```
 
-The public build passed **941 tests** across **85 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
+The public build passed **971 tests** across **87 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
 
 | TypeScript | Files | Physical lines | Code lines |
 |---|---:|---:|---:|
-| Runtime | 90 | 31,813 | 29,838 |
-| Tests and helpers | 86 | 24,314 | 23,359 |
-| **Total** | **176** | **56,127** | **53,197** |
+| Runtime | 95 | 33,239 | 31,230 |
+| Tests and helpers | 88 | 25,248 | 24,277 |
+| **Total** | **183** | **58,487** | **55,507** |
 
 ## Credits
 

@@ -74,6 +74,18 @@ Yuki checks the post again before editing and after the write. If another editor
 
 Перед сохранением Юки сверяет версию поста, а после правки проверяет результат. Если другой редактор успел что-то изменить, сначала нужно прочитать обновлённый пост. Редактор работает с одиночными постами. К новой публикации можно приложить присланное фото или текущую аватарку Юки.
 
+### Drafts and replies
+
+Reply to the draft in the same group and topic. For ten minutes the plugin can associate the parts of a single draft with the requesting operator. It checks each part in Telegram before publishing. If a part has changed or disappeared, ask Yuki to prepare a fresh version. A restart clears the in-memory association.
+
+Ответь на черновик в том же чате и теме. В течение десяти минут Юки может собрать несколько частей одного ответа для автора запроса. Перед публикацией она сверяет каждую часть с Telegram. Если часть исчезла или изменилась, попроси подготовить новую версию. При перезапуске связь между частями сбрасывается.
+
+| Action | Scope · Область действия |
+|---|---|
+| `read-channel` | Read recent posts from one configured channel. Последние посты одного подключённого канала. |
+| `read-post-replies` | Scan the latest 40 channel posts for direct replies. Read comments through the channel post and verify their [discussion thread](https://core.telegram.org/api/discussion). Юки ищет прямые ответы среди последних 40 постов канала, комментарии читает через сам пост и сверяет ветку обсуждения. |
+| `publish` with `replyTo` | Reply to a channel post read during the current turn. Юки отвечает на прочитанный в этом ходе пост канала. У комментариев в группе свои номера. |
+
 ## Stickers after a reply
 
 To let Yuki add a sticker after a short reply in a regular group, merge these fields into that group's numeric entry. Keep the existing sender list and moderation setting. This option is off by default and does not let Yuki start a conversation.
@@ -93,11 +105,25 @@ Yuki waits for Telegram to confirm the text, then pauses. A new message in the t
 
 Юки ждёт подтверждения доставки текста и делает паузу. Новое сообщение в ветке отменяет стикер. В статистике отдельно учитываются стикеры по просьбе, автоматические дополнения к ответу и неоднозначные случаи.
 
+The last checked drawing per mood is remembered for up to a day so a restart does not force the same pick. If only one drawing fits, it can return after the usual pause.
+
+Юки помнит до суток, какой проверенный стикер последним выбрала для каждой эмоции. Если подходит только один рисунок, он может повториться после обычной паузы.
+
 ## Video previews
 
 For a 3×3 contact sheet, install FFmpeg with `ffprobe` on the gateway host. On Linux the plugin calls `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`. On other platforms it uses `PATH`. The plugin samples supported MP4, MOV and M4V clips up to five minutes long and up to 25 MiB, subject to `maxInboundMediaBytes`. A vision model receives the sheet or, if decoding fails, an available Telegram thumbnail. This step does not process audio.
 
 Для коллажа 3×3 установи FFmpeg с `ffprobe` на машине шлюза. В Linux плагин ищет обе программы в `/usr/bin`, на других системах использует `PATH`. Для поддерживаемых MP4, MOV и M4V действуют ограничения в пять минут и 25 МиБ с учётом `maxInboundMediaBytes`. Если получить кадры не удалось, Юки попробует передать модели обложку из Telegram. Этот этап не обрабатывает звук.
+
+For a follow-up, reply directly to the video or to Yuki’s answer. A short-lived receipt lets the original requester return to that clip in the same thread for ten minutes. The plugin checks the source message and document ID again.
+
+Для уточнения ответь на само видео или на реплику Юки. Даже если Юки ответила без цитаты, автор запроса может вернуться к ролику в той же ветке в течение десяти минут. Плагин повторно сверяет сообщение и ID видео.
+
+## Delivery diagnostics
+
+With social memory enabled, the plugin writes aggregate counters under `.yuki/metrics/`. The `first-100-delivery-v2-*` report is generated once after 100 addressed turns. Earlier reports remain intact. The separate `.yuki/telegram/undelivered-*` file holds at most 192 hashed entries and checks their age for 24 hours. It never schedules a resend.
+
+При включённой социальной памяти сводные счётчики находятся в `.yuki/metrics/`. После ста адресованных Юки обращений появится отчёт `first-100-delivery-v2-*`. Старые отчёты сохранятся. Для проверки недоставленных ответов Юки учитывает до 192 записей за последние сутки. В файле `.yuki/telegram/undelivered-*` хранятся хеши, время и статус. Повторной отправки из него нет.
 
 ## Memory and initiative
 

@@ -1,5 +1,6 @@
 import { normalizeIdentifier } from "./config.js"
 import type { Reflection } from "./reflection.js"
+import type { ReplyEvidence } from "./reply-evidence.js"
 import { userbotRoom } from "./room-privacy.js"
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -37,6 +38,7 @@ export function filterHistory(
 		senderId?: string
 	},
 	lookup: (account: string) => Pick<Reflection, "rejectedText"> | undefined,
+	lookupDelivery?: (account: string) => ReplyEvidence | undefined,
 ) {
 	if (
 		event.runtime !== "embedded" ||
@@ -49,7 +51,8 @@ export function filterHistory(
 	if (!room || (room.account && ctx.accountId && room.account !== ctx.accountId)) return
 	const account = room.account ?? ctx.accountId ?? "default"
 	const reflection = lookup(account)
-	if (!reflection) return
+	const receipts = lookupDelivery?.(account)
+	if (!reflection && !receipts) return
 	const senderId = normalizeIdentifier(ctx.senderId || (room.group ? "" : room.chat))
 	if (!room.group && senderId !== room.chat) return
 	const thread = ctx.sessionKey?.match(/:thread:(\d+)$/u)
@@ -59,7 +62,10 @@ export function filterHistory(
 	const last = payload.messages.findLastIndex((m) => record(m) && m.role === "user")
 	if (last <= 0) return
 	let changed = false
-	const messages = payload.messages.map((m: unknown, index: number) => {
+	const placed = new Set<string>()
+	const count = payload.messages.length
+	const messages = [...payload.messages].reverse().map((m: unknown, pos: number) => {
+		const index = count - 1 - pos
 		if (
 			index >= last ||
 			!record(m) ||
@@ -79,10 +85,24 @@ export function filterHistory(
 						parts.every((p) => record(p) && p.type === "text" && typeof p.text === "string")
 					? parts.map((p) => p.text).join("\n")
 					: ""
+		const missing = text && receipts?.rejected(scope, text)
+		if (missing && !placed.has(text)) {
+			placed.add(text)
+			changed = true
+			return {
+				role: "assistant",
+				content:
+					missing === "partial"
+						? "[В Telegram доставлена лишь часть ответа. Учитывай видимую переписку.]"
+						: missing === "unconfirmed"
+							? "[Доставка этого ответа не подтверждена.]"
+							: "[Черновик отменён до отправки. Собеседник его не видел.]",
+			}
+		}
 		if (
 			!text ||
 			text.length > 4096 ||
-			!(obsoleteClaim(text) || reflection.rejectedText(scope, text))
+			!(obsoleteClaim(text) || reflection?.rejectedText(scope, text))
 		)
 			return m
 		changed = true
@@ -91,5 +111,5 @@ export function filterHistory(
 			content: "[Прежний ответ Юки был ошибочным. Учитывай поправку собеседника.]",
 		}
 	})
-	if (changed) return { payload: { ...payload, messages } }
+	if (changed) return { payload: { ...payload, messages: messages.reverse() } }
 }

@@ -44,11 +44,35 @@ const exclamation =
 export function isQuestion(text: string): boolean {
 	const line = lastThought(text)
 	if (!line) return false
+	// A recommendation request may start after a greeting and end in a
+	// second line giving an example. A cancellation still closes the request.
+	if (
+		text.length <= 600 &&
+		!/^(?:>|\/)|[\x60]|(?:сказал[аи]?|спросил[аи]?|написал[аи]?)[ ,:]+|(?:не надо|наш[её]л|нашла|разобрал(?:ся|ась|ись)|отмена|передумал|забей|уже вижу)/imu.test(
+			text,
+		) &&
+		/(?:^|[,!\n.]\s*|^\s*(?:ребят[а]?|народ|друзья|привет|юки)\s+)(?:(?:вы|ты|мне|кто[- ]нибудь|пожалуйста)\s+){0,2}(?:(?:можете|можешь|можно|не могли бы|может)\s+(?:(?:вы|мне|кто[- ]нибудь|плиз|пожалуйста)\s+){0,2}(?:порекомендовать|посоветовать|подсказать|объяснить|помочь|подобрать)|(?:посоветуйте|порекомендуйте|порекомендуете|подскажете|подскажите|подскажет))(?=\s|[,!?.]|$)/iu.test(
+			text.trim(),
+		)
+	)
+		return true
 	// Acknowledging a ping ("м?") doesn't ask the caller for information.
 	if (/^(?:м+|мя+у+|мя+|мур+|угу|а)[?？! .]*$/u.test(line)) return false
 	if (/[?？][?!！？.]*$/u.test(line)) return true
 	if (line.length > 150 || /[!！.。…]$/u.test(line) || /[«»"“”„‘’'\x60]/u.test(line)) return false
 	const core = conversationalCore(line)
+	if (
+		/^(?:(?:это|ты|он[ао]?)\s+)?(?:ии|иишка|бот|нейросеть|человек)\s+или\s+(?:нет|бот|ии|человек)$/iu.test(
+			core,
+		)
+	)
+		return true
+	if (
+		/^(?:кто[- ](?:нибудь|то) )?(?:(?:вы|ты|мне|можете|можешь) )?(?:посовету(?:й(?:те)?|е(?:те|шь))|порекоменду(?:й(?:те)?|е(?:те|шь))|подскаж(?:и(?:те)?|ете|ешь|ет)|объясни(?:те)?|помоги(?:те)?)(?: |$)/u.test(
+			core,
+		)
+	)
+		return true
 	// A short lead-in often precedes the actual question, especially without punctuation.
 	if (
 		/^(?:если (?:выбирать|взять|говорить|сравнивать|брать|посмотреть)|из всех|среди всех|по твоему мнению|как думаешь|подскажи|скажи)(?: [\p{L}\d-]+){0,8} (?:како[йме]|какая|какую|какие|кто|что|когда|почему|сколько|где|чем|как)(?: |$)/u.test(

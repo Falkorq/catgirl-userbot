@@ -5,6 +5,14 @@ import { isClarification, isQuestion } from "../questions.js"
 describe("chat questions", () => {
 	it("recognizes compact, unpunctuated questions and ordinary punctuation", () => {
 		for (const text of [
+			"это ии или нет",
+			"привет всем, можете порекомендовать что-нибудь на выходные\nнравятся детективы",
+			"народ подскажите, что глянуть",
+			"кто-нибудь подскажет хорошую игру",
+			"ты бот или нет",
+			"посоветуйте что посмотреть",
+			"порекомендуете аниме в духе гиасса",
+			"кто-нибудь может подсказать что посмотреть",
 			"а ты чо не спишь",
 			"А ты",
 			"а ты?",
@@ -45,6 +53,9 @@ describe("chat questions", () => {
 	it("skips exclamations, quoted or linked text, commands and unrelated speech", () => {
 		for (const text of [
 			"как же мне нравится этот кот",
+			"можете порекомендовать книгу\nладно уже нашла",
+			"он спросил, можете порекомендовать книгу",
+			"> подскажите что смотреть\nя ответил",
 			"как классно",
 			"что за милота",
 			"а ты молодец",

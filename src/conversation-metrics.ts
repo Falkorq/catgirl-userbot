@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { isQuestion } from "./questions.js"
 
 type Sample = {
+	cancelled?: boolean
 	addressed: boolean
 	queueMs: number
 	generationMs: number
@@ -17,6 +18,8 @@ type Sample = {
 }
 type StickerSource = "requested" | "unclear" | "model" | "standalone" | "afterText" | "initiative"
 type Counters = {
+	skips: Record<"stale" | "cancelled" | "partial" | "unconfirmed", number>
+	deliberateSilence: number
 	stickerSources: Record<string, Partial<Record<StickerSource, number>>>
 	start: number
 	turns: number
@@ -104,9 +107,11 @@ export async function openConversationMetrics(options: {
 }) {
 	const suffix = createHash("sha256").update(options.accountId).digest("hex").slice(0, 12)
 	const dir = join(options.workspaceDir, ".yuki", "metrics")
-	const path = join(dir, `turns-${suffix}.json`)
-	const report = join(dir, `first-100-${suffix}.json`)
+	const path = join(dir, `turns-delivery-v2-${suffix}.json`)
+	const report = join(dir, `first-100-delivery-v2-${suffix}.json`)
 	let c: Counters = {
+		skips: { stale: 0, cancelled: 0, partial: 0, unconfirmed: 0 },
+		deliberateSilence: 0,
 		stickerSources: {},
 		start: Date.now(),
 		turns: 0,
@@ -158,6 +163,9 @@ export async function openConversationMetrics(options: {
 						errors: data.errors,
 						unansweredQuestions: data.unansweredQuestions,
 						deliberateOrUnconfirmedSilence: data.silence,
+						silentWithoutDeliveryError: data.deliberateSilence,
+						skips: data.skips,
+						stickerSources: data.stickerSources,
 						continued: data.continued,
 						continuedWithResponse: data.responses,
 						initiatives: data.initiatives,
@@ -192,7 +200,10 @@ export async function openConversationMetrics(options: {
 			if (s.question && s.outcome === "silence") c.unansweredQuestions++
 		}
 		if (s.failed) c.errors++
-		if (s.outcome === "silence") c.silence++
+		if (s.outcome === "silence") {
+			c.silence++
+			if (!s.cancelled && !s.failed) c.deliberateSilence++
+		}
 		if (s.continued) {
 			c.continued++
 			if (s.outcome !== "silence") c.responses++
@@ -227,6 +238,10 @@ export async function openConversationMetrics(options: {
 	}
 	return {
 		observe,
+		skipped(reason: keyof Counters["skips"]) {
+			c.skips[reason]++
+			store()
+		},
 		expression(kind: keyof Counters["expressions"], chatId?: string, source?: StickerSource) {
 			c.expressions[kind]++
 			if (kind === "sticker" && source && chatId && /^-\d+$/u.test(chatId)) {

@@ -108,6 +108,21 @@ export function groupAddressText(parts: readonly AddressPart[]): string {
 				(name: string, at: number, text: string) => {
 					const tail = text.slice(at + name.length)
 					if (directAfter.test(tail)) return name
+					const head = text.slice(0, at)
+					if (
+						/(?:^|\s)(?:пост|ответ|слов[ао]|аватарка|стикер|комментарий|фраза|цитата|сообщение)\s+$/iu.test(
+							head,
+						) &&
+						/^(?:\s*|\s+(?:про|в|уже|мне|тоже|был|снова)(?!\p{L}).*|[.!?]+)$/iu.test(tail.trimEnd())
+					)
+						return " "
+					if (
+						/^(?:а |так |ну )?$/u.test(head.trimStart()) &&
+						/^\s+(?:(?:ещ[её]|уже|пока|так и)\s+)?(?:не\s+)?(?:на сервере|на впс|в онлайне|в чате|тут вообще)(?=[?!. ]|$)/iu.test(
+							tail,
+						)
+					)
+						return " "
 					return indirectBefore.test(text.slice(0, at)) || indirectAfter.test(tail) ? " " : name
 				},
 			),

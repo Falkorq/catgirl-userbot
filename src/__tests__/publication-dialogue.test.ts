@@ -167,6 +167,22 @@ it("keeps literal text exact and does not let the original channel alias overrid
 	assert.deepEqual(f.sent, [{ dest: casual.id, text: "Сохрани этот регистр!", image: false }])
 	assert.equal(f.modelInputs.length, 0)
 })
+it("reuses the approved outgoing text when the operator says to publish this", async () => {
+	const f = fixture()
+	const source = "премьера в 19:00, захватите чай"
+	const parent = { id: 12, out: true, chatId: room, message: source } as unknown as Api.Message
+	f.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) })
+	f.client.getMessages = (async () => [parent]) as never
+	const run = f.store.resolve({
+		...f.request("юки запости в @main_feed это", 13, "11", 12),
+		parent,
+	})
+	assert.ok(run?.kind === "publish")
+	await run.run(f.client, f.runtime)
+	assert.deepEqual(f.sent, [{ dest: main.id, text: source, image: false }])
+	assert.equal(f.modelInputs.length, 0)
+})
 it("rechecks the rights of both participants, cancellation, and the bound handle before sending", async () => {
 	for (const change of ["author", "selector", "rename", "cancel", "timeout"]) {
 		const f = fixture()
@@ -291,4 +307,163 @@ it("leaves non-orders, planned posts and ambiguous targets to the normal convers
 		"юки запости в основной пост из лички",
 	])
 		assert.equal(f.store.resolve(f.request(s)), undefined, s)
+})
+
+it("never substitutes a generated text for an unbound, edited, missing or different approved message", async () => {
+	for (const mode of [
+		"missing",
+		"wrong",
+		"other",
+		"edited",
+		"short",
+		"failed",
+		"forwarded",
+		"hidden",
+		"forged",
+	]) {
+		const f = fixture()
+		const src = f.request(
+			"юки запости в @main_feed вот это",
+			23,
+			"11",
+			mode === "forged" ? undefined : 17,
+		)
+		const parent = {
+			id: mode === "wrong" ? 16 : 17,
+			out: mode !== "other",
+			chatId: room,
+			senderId: "91",
+			message:
+				mode === "failed"
+					? "не получилось подготовить пост, ничего не отправляла"
+					: mode === "short"
+						? "чай!"
+						: "показ перенесли на завтра",
+			fwdFrom: mode === "forwarded" ? {} : undefined,
+			noforwards: mode === "hidden",
+		} as unknown as Api.Message
+		src.parent = mode === "missing" ? undefined : parent
+		f.client.getInputEntity = async () =>
+			new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt.one })
+		f.client.getMessages = (async () => [
+			mode === "edited" ? { ...parent, message: "редактор изменил" } : parent,
+		]) as never
+		const op = f.store.resolve(src)
+		if (op?.kind === "publish") await op.run(f.client, f.runtime)
+		else assert.equal(op?.kind, "cancel", mode)
+		assert.equal(f.modelInputs.length, 0, mode)
+		assert.equal(f.sent.length, mode === "short" ? 1 : 0, mode)
+	}
+})
+it("preserves all delivered parts of one draft through channel selection and never borrows a different speaker's draft", async () => {
+	const f = fixture()
+	const p = f.request("юки подготовь текст для канала", 10)
+	const parts = ["Открываемся в 12:00", "Вход свободный", "ждём всех"]
+	const rows = parts.map(
+		(message, i) => ({ out: true, chatId: room, id: 11 + i, message }) as unknown as Api.Message,
+	)
+	for (const m of rows) f.store.remember(p, m.id, m.message)
+	f.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt.one })
+	f.client.getMessages = (async () => rows) as never
+	assert.equal(f.store.resolve(f.request("юки запости в @main_feed это", 14, "12"))?.kind, "cancel")
+	const q = f.store.resolve({
+		...f.request("юки запости это в канал", 15, "11", 12),
+		parent: rows[1],
+	})
+	assert.ok(q?.kind === "ask")
+	q.record(16)
+	const chosen = f.store.resolve(f.request("в основной", 17, "12", 16))
+	assert.ok(chosen?.kind === "publish")
+	await chosen.run(f.client, f.runtime)
+	assert.deepEqual(f.sent, [{ text: parts.join("\n\n"), image: false, dest: main.id }])
+	assert.equal(f.modelInputs.length, 0)
+})
+it("a why follow-up explains the failed preparation without a second publication attempt", () => {
+	const f = fixture(),
+		failed = f.request("юки запости в основной шутку", 10)
+	f.store.remember(failed, 11, "не получилось подготовить пост, ничего не отправляла")
+	const reason = f.store.resolve(f.request("почему", 12, "11", 11))
+	assert.ok(reason?.kind === "cancel")
+	assert.match(reason.text, /черновик/)
+	assert.equal(f.store.resolve(f.request("почему", 13, "12", 11)), undefined)
+	assert.equal(f.store.resolve(f.request("почему", 14, "11", 12)), undefined)
+	assert.equal(f.sent.length, 0)
+})
+it("leaves a response to a channel post to the contextual tools instead of inventing missing context", () => {
+	const f = fixture()
+	for (const s of [
+		"юки запости в @main_feed ответ на вопрос читателя",
+		"юки запости в @main_feed ответ на последний комментарий",
+		"юки ответь в канале на реплай",
+	])
+		assert.equal(f.store.resolve(f.request(s)), undefined, s)
+})
+
+it("keeps the approved draft's hidden links and UTF-16 offsets and detects link-only edits", async () => {
+	for (const changed of [false, true]) {
+		const f = fixture()
+		const draft = f.request("юки напиши пост", 10)
+		const address = "https://example.org/red-blue"
+		const text = "😺 Премьера"
+		const first = { id: 11, out: true, chatId: room, message: text } as unknown as Api.Message
+		const second = {
+			id: 12,
+			out: true,
+			chatId: room,
+			message: "афиша",
+			entities: [new Api.MessageEntityTextUrl({ offset: 0, length: 5, url: address })],
+		} as unknown as Api.Message
+		f.store.remember(draft, 11, text)
+		f.store.remember(draft, 12, "[афиша](https://example.org/red-blue)")
+		const op = f.store.resolve({
+			...f.request("юки запости в @main_feed", 14, "11", 11),
+			parent: first,
+		})
+		assert.ok(op?.kind === "publish")
+		if (changed)
+			second.entities = [
+				new Api.MessageEntityTextUrl({ offset: 0, length: 5, url: "https://example.org/other" }),
+			]
+		f.client.getInputEntity = async () =>
+			new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt.one })
+		f.client.getMessages = (async () => [second, first]) as never
+		let sent = 0
+		f.client.sendMessage = (async (
+			_: unknown,
+			opts: { message: string; formattingEntities: Api.MessageEntityTextUrl[] },
+		) => {
+			assert.equal(opts.message, "😺 Премьера\n\nафиша")
+			assert.equal(opts.formattingEntities[0].url, address)
+			assert.equal(opts.formattingEntities[0].offset, text.length + 2)
+			sent++
+			return { id: 123, chatId: main.id }
+		}) as never
+		await op.run(f.client, f.runtime)
+		assert.equal(sent, changed ? 0 : 1)
+		assert.equal(f.modelInputs.length, 0)
+	}
+})
+
+it("keeps the just delivered draft for a destination-only request but permits a creative rewrite through the live agent", async () => {
+	const f = fixture()
+	const draft = f.request("юки подготовь пост про спойлеры", 10)
+	const message = "финал покажем завтра"
+	f.store.remember(draft, 11, message)
+	f.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt.one })
+	f.client.getMessages = (async () => [{ id: 11, out: true, chatId: room, message }]) as never
+	for (const text of [
+		"юки почему он сказал запости в @main_feed это",
+		"юки если я попрошу запости в @main_feed это",
+		"юки запости в @main_feed это но перепиши короче",
+	]) {
+		const task = f.store.resolve(f.request(text, 12))
+		assert.equal(task, undefined, text)
+	}
+	const request = f.store.resolve(f.request("юки запости в @main_feed", 14))
+	assert.ok(request?.kind === "publish")
+	await request.run(f.client, f.runtime)
+	assert.deepEqual(f.sent, [{ text: message, dest: main.id, image: false }])
+	assert.equal(f.modelInputs.length, 0)
 })

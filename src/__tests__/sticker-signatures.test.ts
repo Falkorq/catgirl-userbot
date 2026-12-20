@@ -404,3 +404,23 @@ it("distinguishes joking self-mockery, dry banter, curiosity and goodbyes from o
 	])
 		assert.equal(afterTextMood(input, answer), mood, input)
 })
+
+it("varies the favorite when the same mood returns after a restart", async (t) => {
+	const { client, account } = packs(t)
+	const initial = await checkedSignature(client, account, "play", [], [], first)
+	assert.ok(initial)
+	const next = await checkedSignature(
+		client,
+		account,
+		"play",
+		[],
+		[],
+		first,
+		String(initial.document.id),
+	)
+	assert.ok(next)
+	assert.notEqual(String(initial.document.id), String(next.document.id))
+	assert.equal(friendlyMood("шалом", "шалом"), "wave")
+	assert.equal(friendlyMood("ахахах", "ну а то"), "play")
+	assert.equal(friendlyMood("я потерял котика", "мяу"), undefined)
+})

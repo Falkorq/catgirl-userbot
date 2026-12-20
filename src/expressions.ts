@@ -265,8 +265,20 @@ export function friendlyMood(input: string, answer: string): Emotion | undefined
 	const s = norm(input),
 		a = norm(answer)
 	const hello =
-		/^(?:(?:всем|ну) )?(?:при+ве+т+и*к*|прив|ку+|хай|доброе утро|добрый вечер|здарова|доброго утра)(?: всем| юки)?$/u
+		/^(?:(?:всем|ну) )?(?:при+ве+т+и*к*|прив|ку+|хай|доброе утро|добрый вечер|здарова|доброго утра|шалом|хеллоу|дарова)(?: всем| юки)?$/u
 	if (hello.test(s) && hello.test(a)) return "wave"
+	if (
+		classifyExpression(s) === "laugh" &&
+		/^(?:хе+х+|хи+хи+|ой вс[её]|я тут ни при чем|я ничего не делала|ну а то|ну все|спалил[аи]?|сама смеюсь)$/u.test(
+			a,
+		)
+	)
+		return "play"
+	if (
+		/(?:кошк|котик|котенок|котят|мяу|лапк|ушки)/u.test(s) &&
+		/(?:я же кошка|ну я же кот|мур+|ушк[иа]|мяу|лапк[аиу]|хвостом|кошачья)/u.test(a)
+	)
+		return "cat"
 	if (
 		classifyExpression(s) === "thanks" &&
 		/^(?:пожалуйста|да не за что|не за что|всегда пожалуйста|обращайся|пожалста|да ладно|на здоровье|пж)$/u.test(
@@ -401,6 +413,7 @@ export function createExpressions(
 		const exclude = [...recent.keys(), ...recentDrawingIds(p.client)]
 		const preferred =
 			preferences?.preferredIds({ chatId: p.chatId, senderId: p.senderId }, mood) ?? []
+		const lastPick = preferences?.lastDrawing?.(mood)
 		const checked = await checkedSignature(
 			p.client,
 			p.accountId,
@@ -408,6 +421,7 @@ export function createExpressions(
 			[...recent.keys()],
 			preferred,
 			pick,
+			lastPick,
 		)
 		if (checked || p.expressive || !supportsInstalledMood(mood) || !p.current() || p.signal.aborted)
 			return checked
@@ -424,6 +438,7 @@ export function createExpressions(
 			if (lastSticker.size > 128) lastSticker.delete(lastSticker.keys().next().value!)
 		}
 		if (stickerId) {
+			preferences?.noteDrawing?.(stickerId)
 			recent.delete(stickerId)
 			recent.set(stickerId, now() + 60 * 60_000)
 			if (recent.size > 10) recent.delete(recent.keys().next().value!)
@@ -471,7 +486,7 @@ export function createExpressions(
 		const clear =
 			afterTextMood(p.input, p.answer) ?? (expressive ? friendlyMood(p.input, p.answer) : undefined)
 		if (!clear && (!p.decide || !toneEligible(p.answer, expressive))) return "skip"
-		const chance = expressive ? (clear ? 82 : 65) : group ? 32 : 44
+		const chance = expressive ? (clear ? 88 : 76) : group ? (clear ? 54 : 38) : 52
 		if (pick(100) >= chance) return "skip"
 		const free = () => {
 			const prior = last.get(chatId)
@@ -552,7 +567,13 @@ export function createExpressions(
 		const mood = classifyExpression(m.message)
 		if (!mood || !p.current()) return "skip"
 		// Give most conversational openings to the normal text path first.
-		if (preferences && mood !== "cat" && mood !== "thanks" && pick(100) < 70) return "skip"
+		if (
+			preferences &&
+			mood !== "cat" &&
+			mood !== "thanks" &&
+			pick(100) < (group && p.expressive ? 45 : 70)
+		)
+			return "skip"
 		const prior = last.get(chatId)
 		const gap = now() - (prior?.at ?? 0)
 		if (prior && (gap < (group ? 100_000 : 45_000) || (prior.emotion === mood && gap < 180_000)))
@@ -562,7 +583,10 @@ export function createExpressions(
 			mood === "sleep" ||
 			mood === "bye" ||
 			mood === "wave" ||
-			(group && (mood === "laugh" || mood === "play") && prior?.mode !== "sticker") ||
+			(group &&
+				(mood === "laugh" || mood === "play") &&
+				prior?.mode !== "sticker" &&
+				(!p.expressive || pick(100) < 55)) ||
 			(!group && mood !== "thanks" && prior?.mode !== "sticker") ||
 			(mood === "laugh" && prior?.mode === "reaction")
 		const preflight = AbortSignal.any([signal, AbortSignal.timeout(4200)])

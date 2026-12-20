@@ -316,3 +316,31 @@ it("verifies the channel id and actual post permission and never passes through 
 		"text",
 	)
 })
+
+it("takes a fresh channel reply into account before a generic topic, without putting a person's post in the model prompt", async () => {
+	const { client } = setup("идеи")
+	const peerId = new Api.PeerChannel({ channelId: bigInt(41235) })
+	const now = Date.now(),
+		date = Math.floor(now / 1000) - 7200
+	const post = new Api.Message({
+		id: 42,
+		date,
+		peerId,
+		post: true,
+		out: true,
+		message: "первый день весны",
+	})
+	const reply = new Api.Message({
+		id: 43,
+		date,
+		peerId,
+		post: true,
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: 42 }),
+		message: "без команды ничего не можешь, @someone",
+	})
+	client.getMessages = (async () => [reply, post]) as never
+	const next = await prepareEdition(client, "op-test", pub, now)
+	assert.match(next!.topic, /без подсказки/)
+	assert.doesNotMatch(JSON.stringify(next), /someone|команды ничего/)
+	assert.equal(next?.tail, 43)
+})

@@ -1,6 +1,7 @@
 import { Api, type TelegramClient } from "telegram"
 import type { PluginConfig, Publication } from "./config.js"
 import { localReplyId, replySource } from "./inbound-turns.js"
+import { refersToChannelReply } from "./publication-material.js"
 import { publicationFor } from "./publications.js"
 
 export type ChannelPostRef = { publication: Publication; messageId: number }
@@ -92,7 +93,9 @@ export function createPostReferences(now = Date.now) {
 		remember(s: Scope, id: number, ref: ChannelPostRef) {
 			if (!Number.isSafeInteger(id) || id < 1) return
 			refs.set(key(s, id), { ref, at: now() })
-			if (refs.size > 128) refs.delete(refs.keys().next().value!)
+			refs.delete(key(s, 0))
+			refs.set(key(s, 0), { ref, at: now() })
+			while (refs.size > 128) refs.delete(refs.keys().next().value!)
 		},
 		resolve,
 		forTurn(
@@ -105,6 +108,15 @@ export function createPostReferences(now = Date.now) {
 			const quoted = replySource(messages)
 			const id = localReplyId(quoted)
 			let previous: ChannelPostRef | undefined
+			if (
+				!id &&
+				!quoted.replyTo &&
+				refersToChannelReply(text) &&
+				/(?:тебе|там|канал|тгк|под (?:твоим )?постом|коммент|репла[йе])/iu.test(text) &&
+				!hasPostLink(text) &&
+				!/@\w+|(?:в|на) (?:щитпост|шитпост|основной|мейн)/iu.test(text)
+			)
+				previous = resolve(s, 0, config)
 			// resolveReplyContext already checks the Telegram peer and forum topic.
 			// A parent may supply a target, never the action or its arguments.
 			if (
@@ -118,7 +130,12 @@ export function createPostReferences(now = Date.now) {
 				!quoted.replyTo?.replyToPeerId
 			) {
 				previous = parent.out
-					? resolve(s, id, config)
+					? (resolve(s, id, config) ??
+						(refersToChannelReply(text) &&
+						/(?:там|посты|коммент|ответил|ответы|реплаи)/iu.test(text) &&
+						!/@\w+|(?:в|на) (?:щитпост|шитпост|основной|мейн)/iu.test(text)
+							? resolve(s, 0, config)
+							: undefined))
 					: channelPostRef(config, parent.message ?? "", [parent])
 			}
 			return channelPostRef(config, text, messages, previous)

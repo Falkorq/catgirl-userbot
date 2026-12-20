@@ -5,7 +5,13 @@ import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime"
 import { Api } from "telegram"
 import { buildInboundMediaFacts, extractInboundMedia } from "../media.js"
 import { videoByteLimit, videoFrames } from "../video-frames.js"
-import { asksForFrames, quotedVideo, videoImageInput, videoVisionHint } from "../video-vision.js"
+import {
+	asksForFrames,
+	createVideoReceipts,
+	quotedVideo,
+	videoImageInput,
+	videoVisionHint,
+} from "../video-vision.js"
 
 const clip = Buffer.alloc(64)
 const preview = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64")
@@ -159,6 +165,31 @@ it("only follows a verified direct quote or a reply via Yuki to the same local v
 		}),
 		source,
 	)
+	const sourcePeer = new Api.PeerChannel({ channelId: bigInt(12345) })
+	const forwardedParent = message(52, {
+		fromId: sourcePeer,
+		senderId: bigInt("-10012345"),
+		fwdFrom: new Api.MessageFwdHeader({ fromId: sourcePeer, channelPost: 22, date: 1 }),
+		media: media(),
+	})
+	const addressed = {
+		...params,
+		parent: forwardedParent,
+		ancestor: undefined,
+		toSelf: false,
+		addressed: true,
+		allowed: (id: string) => id === "-10012345",
+	}
+	for (const text of ["юки лалала?", "юки ты бы это станцевала?", "ну как", "юки а это что?"])
+		assert.equal(quotedVideo({ ...addressed, text }), forwardedParent)
+	for (const bad of [
+		{ addressed: false },
+		{ text: "не смотри видео" },
+		{ allowed: () => false },
+		{ parent: message(52, { fwdFrom: {}, media: media() }) },
+		{ parent: message(52, { media: media(), noforwards: true }) },
+	])
+		assert.equal(quotedVideo({ ...addressed, ...bad }), undefined)
 	for (const change of [
 		{ toSelf: false },
 		{ allowed: () => false },
@@ -175,4 +206,45 @@ it("only follows a verified direct quote or a reply via Yuki to the same local v
 	])
 		assert.equal(quotedVideo({ ...params, ...change }), undefined)
 	assert.equal(asksForFrames("юки глянь по кадрам"), true)
+})
+
+it("continues a clip discussion through an unquoted delivered bubble without searching adjacent messages", async () => {
+	let time = 1
+	const refs = createVideoReceipts(() => time)
+	const room = { chatId: "-42", senderId: "7" }
+	const source = message(7, { media: media() })
+	const parent = message(9, { out: true, message: "вот этот момент" })
+	const ask = message(10, { replyTo: { replyToMsgId: 9 } })
+	const signal = new AbortController().signal
+	let reads = 0
+	const follow = (scope = room, request = "тебе не нравится мой эдит?", clip = source, ok = true) =>
+		refs.follow(
+			scope,
+			ask,
+			parent,
+			request,
+			async (id) => {
+				reads++
+				assert.equal(id, 7)
+				return clip
+			},
+			() => ok,
+			signal,
+		)
+	refs.remember(room, 9, source)
+	assert.equal(await follow({ ...room, senderId: "8" }), undefined)
+	assert.equal(await follow({ ...room, threadId: 99 }), undefined)
+	assert.equal(await follow(room, "как дела?"), undefined)
+	assert.equal(reads, 0)
+	assert.equal(await follow(), source)
+	assert.equal(await follow(room, undefined, message(7, { ...source, chatId: "-88" })), undefined)
+	assert.equal(await follow(room, undefined, source, false), undefined)
+	const changed = message(7, { media: media() })
+	;(changed.media as Api.MessageMediaDocument).document!.id = bigInt(500)
+	assert.equal(await follow(room, undefined, changed), undefined)
+	refs.forget(room)
+	assert.equal(await follow(), undefined)
+	refs.remember(room, 9, source)
+	time += 600000
+	assert.equal(await follow(), undefined)
 })

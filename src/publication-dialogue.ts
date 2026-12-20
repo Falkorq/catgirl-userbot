@@ -6,6 +6,12 @@ import type { Publication } from "./config.js"
 import { authorizedOperator, type GroupSource } from "./group-operations.js"
 import { localReplyId } from "./inbound-turns.js"
 import { raceWithAbort } from "./lifecycle.js"
+import {
+	createMaterials,
+	type Material,
+	materialCurrent,
+	refersToChannelReply,
+} from "./publication-material.js"
 import { publicationFor, publisherPeer } from "./publications.js"
 
 const ttl = 4 * 60_000
@@ -17,6 +23,7 @@ type Request = {
 	at: number
 	prompt: string
 	literal?: string
+	material?: Material
 	intro: boolean
 	selfie: boolean
 	channels: Publication[]
@@ -103,8 +110,8 @@ function eligible(p: GroupSource) {
 		(p.messages?.length ?? 1) === 1
 	)
 }
-function parse(text: string, channels: Publication[]) {
-	if (hasPostLink(text)) return
+function parse(text: string, channels: Publication[], material?: Material) {
+	if (hasPostLink(text) || (!material && refersToChannelReply(text.split(/:\s+|\n/u, 1)[0]))) return
 	const raw = text.trim().replace(prefix, "")
 	if (!raw || raw.length > 1200 || skip.test(raw) || /^\/|^.*\bhttps?:\/\/(?!t\.me\/)/iu.test(raw))
 		return
@@ -117,8 +124,9 @@ function parse(text: string, channels: Publication[]) {
 			request,
 		)
 	if (
-		!addressed ||
-		/(?:^|[\s,])(?:не|никогда не)\s+(?:в|на)\s|(?:черновик|для примера|не надо публиковать|пока не|не выкладывай|не отправляй|как бы ты|что бы ты|как мне|вместо меня|позже|потом|через час|послезавтра)/iu.test(
+		(!addressed && !(material && picks.length === 1)) ||
+		(!material && /черновик/iu.test(request)) ||
+		/(?:^|[\s,])(?:не|никогда не)\s+(?:в|на)\s|(?:для примера|не надо публиковать|пока не|не выкладывай|не отправляй|как бы ты|что бы ты|как мне|вместо меня|позже|потом|через час|послезавтра)/iu.test(
 			request,
 		)
 	)
@@ -128,10 +136,20 @@ function parse(text: string, channels: Publication[]) {
 		!/^(?:представься|расскажи|познакомься|в |на |запости|опубликуй|напиши)/iu.test(request)
 	)
 		return
-	if (!isIntro && !post.test(request)) return
+	if (!isIntro && !post.test(request) && !material) return
+	// Context-dependent rewrites belong to the live agent, never the isolated
+	// author who only sees a subject and the channel's style.
+	if (
+		!material &&
+		/(?:перепиш|сократи|поправь|измени|передел|сделай короче|возьми (?:его|е[её]|это)|на основе (?:него|реплая|этого)|прошл(?:ое|ый) (?:текст|сообщение))/iu.test(
+			request,
+		)
+	)
+		return
 	if (!isIntro && /^(?:напиши|отправь)\s+(?:в|на)\s+@/iu.test(request) && !picks.length) return
 	if (
 		!picks.length &&
+		!material &&
 		!/(?:^|\s)(?:в|на) (?:тгк|канал)(?: студии)?(?:[.,! ]*|[.,! ]+(?:что[ -]?нибудь|что[ -]?то|шутку|анекдот|пост)(?: [^:\n]+)?)$/iu.test(
 			request,
 		)
@@ -141,8 +159,9 @@ function parse(text: string, channels: Publication[]) {
 		.slice(request.length)
 		.replace(/^(?::\s+|\n+)/u, "")
 		.trim()
-	const literal =
-		rest && !isIntro && !/^(?:придумай|сочини|напиши|сгенерируй|своими словами)/iu.test(rest)
+	const literal = material
+		? material.parts.map((p) => p.text).join("\n\n")
+		: rest && !isIntro && !/^(?:придумай|сочини|напиши|сгенерируй|своими словами)/iu.test(rest)
 			? rest
 			: undefined
 	if (
@@ -156,6 +175,7 @@ function parse(text: string, channels: Publication[]) {
 		draft: {
 			prompt: raw,
 			literal,
+			material,
 			intro: isIntro,
 			selfie:
 				selfie.test(request) && !/(?:без|не делай|не надо)\s+(?:сво[её] )?селфи/iu.test(request),
@@ -269,6 +289,7 @@ export async function checkIntroduction(
 }
 
 export function createPublicationDialogue(now = Date.now) {
+	const materials = createMaterials(now)
 	const pending = new Map<string, Request>()
 	const active = new Set<Request & { scope: string; answerer: string }>()
 	const key = (p: Topic, id: number) => `${scope(p)}:${id}`
@@ -277,6 +298,7 @@ export function createPublicationDialogue(now = Date.now) {
 	}
 	function cancel(p: Topic, author: string, text: string, reply?: number) {
 		if (!stop.test(text.trim().replace(prefix, ""))) return
+		materials.forget({ ...p, senderId: author })
 		for (const r of active)
 			if (
 				r.scope === scope(p) &&
@@ -328,7 +350,14 @@ export function createPublicationDialogue(now = Date.now) {
 			target = pick
 			pending.delete(key(p, reply))
 		} else {
-			const parsed = parse(p.text, options)
+			const reason = materials.why(p)
+			if (reason) return { kind: "cancel", text: reason }
+			const material = materials.select(p, options)
+			if (material === "changed")
+				return { kind: "cancel", text: "текст уже поменялся, скинь актуальный вариант" }
+			if (material === "missing")
+				return { kind: "cancel", text: "на какой текст? ответь на него, и я возьму его целиком" }
+			const parsed = parse(p.text, options, material)
 			if (!parsed || !options.length) return
 			for (const [k, v] of pending)
 				if (k.startsWith(`${scope(p)}:`) && p.senderId === v.author) {
@@ -411,12 +440,27 @@ export function createPublicationDialogue(now = Date.now) {
 					}
 					stage = "access"
 					const peer = await publisherPeer(client, p.accountId, target)
+					let formattingEntities: Api.TypeMessageEntity[] | undefined
+					if (task.material) {
+						formattingEntities = await materialCurrent(client, p.accountId, task.material).catch(
+							() => undefined,
+						)
+						if (!formattingEntities)
+							return "не публиковала, исходный текст изменился или недоступен"
+						materials.forget({ ...p, senderId: task.author })
+					}
 					if (!valid() || client.connected === false) return "не публиковала, запрос уже неактуален"
 					sent = true
 					const msg = photo
-						? await client.sendFile(peer, { file: photo, caption: text, parseMode: false })
+						? await client.sendFile(peer, {
+								file: photo,
+								caption: text,
+								parseMode: false,
+								formattingEntities,
+							})
 						: await client.sendMessage(peer, {
 								message: text,
+								formattingEntities,
 								parseMode: false,
 								linkPreview: false,
 							})
@@ -441,5 +485,5 @@ export function createPublicationDialogue(now = Date.now) {
 			},
 		}
 	}
-	return { resolve, cancel }
+	return { resolve, cancel, remember: materials.remember, forget: materials.forget }
 }

@@ -698,6 +698,24 @@ async function start(
 					await beforeAnswer?.()
 					await plain("Ежик!")
 				}
+				if (
+					ctxPayload.RawBody === "из магазина заказала модель" ||
+					ctxPayload.RawBody === "ребята, можете порекомендовать фильм\nна вечер что-нибудь"
+				) {
+					await beforeAnswer?.()
+					await plain(
+						ctxPayload.RawBody.startsWith("ребята") ? "мне нравится пикник" : "ого дождалась",
+					)
+				}
+				if (ctxPayload.RawBody === "зато по скидке") await plain("ещё и дёшево")
+				if (ctxPayload.RawBody === "не то") {
+					await beforeAnswer?.()
+					await plain("а ссылку пришлёшь?")
+				}
+				if (ctxPayload.RawBody === "юки подготовь текст для публикации") {
+					await plain("начинаем в семь")
+					await plain("захватите чай")
+				}
 				if (ctxPayload.RawBody === "несколько миллионов") {
 					await beforeAnswer?.()
 					await plain("запоздалая шутка")
@@ -1053,6 +1071,15 @@ it("keeps a video attached across Yuki's reply and ignores unrelated follow-ups"
 	assert.equal(turns[1].media, undefined)
 	await inbound(8, "юки посмотри видео", { media: parent.media })
 	assert.match(String(turns[2].BodyForAgent), /Входящее видео.*только обложка/u)
+	const root = rows!.get(70)!
+	root.media = parent.media
+	await inbound(8, "юки лалала?", replyTo(70))
+	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки.*только обложка/u)
+	assert.equal((turns.at(-1)!.media as { messageId: string }[])[0].messageId, "70")
+	await inbound(8, "юки ты бы это станцевала?", replyTo(70))
+	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки/u)
+	await inbound(8, "юки не смотри видео", replyTo(70))
+	assert.equal(turns.at(-1)?.media, undefined)
 })
 
 it("checks a marked personal channel on a regular post comment and bans and removes it once without a model", async (t) => {
@@ -1830,6 +1857,7 @@ it("drops an unsent aside when the same speaker follows up with a real question"
 	gate.resolve()
 	await Promise.all([checkpoint(first), checkpoint(await next)])
 	assert.deepEqual(sent, [question])
+	assert.match(String(turns.at(-1)?.GroupSystemPrompt), /черновик был отменён/u)
 })
 
 it("answers addressed reactions and memory controls inside a channel thread", async (t) => {
@@ -2720,4 +2748,109 @@ it("routes a short nested gift follow-up to each commenter, including a namesake
 	await inbound(20, "Юки, а кто подарил тебе чехол для телефона?", reply)
 	assert.equal(turns.length, 1)
 	assert.doesNotMatch(String(turns[0].BodyForAgent), /даритель/)
+})
+
+it("keeps a multiline recommendation request after the sender adds a sticker", async (t) => {
+	const wait = Promise.withResolvers<void>()
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		() => wait.promise,
+		false,
+		false,
+		0,
+		true,
+		true,
+		false,
+		false,
+		true,
+	)
+	const ask = "ребята, можете порекомендовать фильм\nна вечер что-нибудь"
+	const a = await f.push(20, ask)
+	await until(() => f.turns.length === 1)
+	const media = new Api.MessageMediaDocument({
+		document: new Api.Document({
+			id: bigInt(91),
+			mimeType: "image/webp",
+			size: bigInt(15),
+			attributes: [new Api.DocumentAttributeSticker({ alt: "🐾" } as never)],
+		} as never),
+	})
+	const b = await f.push(20, "", { media })
+	wait.resolve()
+	await Promise.all([f.checkpoint(a), f.checkpoint(b)])
+	assert.deepEqual(f.sent, ["мне нравится пикник"])
+})
+it("does not deliver a second comment on a detail typed before the first answer, but takes the next question", async (t) => {
+	const wait = Promise.withResolvers<void>()
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		() => wait.promise,
+		false,
+		false,
+		0,
+		false,
+		true,
+		false,
+		false,
+		true,
+	)
+	const a = await f.push(20, "из магазина заказала модель")
+	await until(() => f.turns.length === 1)
+	const b = await f.push(20, "зато по скидке")
+	wait.resolve()
+	await Promise.all([f.checkpoint(a), f.checkpoint(b)])
+	assert.deepEqual(f.sent, ["ого дождалась"])
+	await f.inbound(20, "а сколько серий?")
+	assert.equal(f.sent.at(-1), "пока не знаю")
+})
+it("follows a rejected match to its new link without asking for the same link again", async (t) => {
+	const wait = Promise.withResolvers<void>()
+	const f = await start(t, ["7"], true, false, 0, () => wait.promise, false, false, 1, false, true)
+	const a = await f.push(20, "не то", replyTo(72))
+	await until(() => f.turns.length === 1)
+	const url = "https://example.org/song?v=mix-2"
+	const b = await f.push(20, url)
+	await delay(25)
+	wait.resolve()
+	await Promise.all([f.checkpoint(a), f.checkpoint(b)])
+	await f.inbound(20, "вот это он")
+	assert.equal(f.sent.length, 0)
+	assert.equal(f.turns.at(-1)?.RawBody, "вот это он")
+	assert.match(String(f.turns.at(-1)?.BodyForAgent), /example\.org\/song/)
+	await f.inbound(22, "юки когда патч")
+	assert.doesNotMatch(String(f.turns.at(-1)?.BodyForAgent), /Ссылка от текущего автора/)
+})
+it("sends a multi-part draft by reply as a single unchanged channel post through the gateway", async (t) => {
+	const f = await start(
+		t,
+		["7", "8"],
+		false,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		0,
+		false,
+		true,
+		false,
+		false,
+		true,
+		false,
+		false,
+		{ groupOperations: true, publicationTest: true },
+	)
+	await f.inbound(7, "юки подготовь текст для публикации")
+	assert.deepEqual(f.sent, ["начинаем в семь", "захватите чай"])
+	await f.inbound(7, "юки запости в @my_edits это", replyTo(103))
+	assert.deepEqual(f.profileCalls, ["начинаем в семь\n\nзахватите чай"])
+	assert.equal(f.sent.at(-1), "запостила в основной")
 })

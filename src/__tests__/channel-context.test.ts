@@ -182,3 +182,19 @@ it("keeps a bare link and opinion request read-only even after fetching untruste
 		assert.equal(changes.length, 0)
 	}
 })
+
+it("edits only the requested field when another part of the post must stay as it is", async () => {
+	const one = fixture(`юки текст не меняй, только добавь своё селфи ${url}`)
+	await one.op.execute(one.client, "read-post", {})
+	await assert.rejects(
+		one.op.execute(one.client, "edit-post", { text: "переписано", photo: "selfie" }),
+	)
+	await one.op.execute(one.client, "edit-post", { photo: "selfie" })
+	assert.equal(one.changes.length, 1)
+	assert.equal(one.changes[0].message, "фото https://example.com")
+	const two = fixture(`юки фото не трогай, сделай подпись покороче ${url}`)
+	await assert.rejects(two.op.execute(two.client, "edit-post", { photo: "selfie" }))
+	await two.op.execute(two.client, "edit-post", { text: "весна" })
+	assert.equal(two.changes.length, 1)
+	assert.equal(two.changes[0].media, undefined)
+})

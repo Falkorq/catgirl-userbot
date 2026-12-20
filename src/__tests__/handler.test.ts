@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import type { TelegramClient } from "telegram"
+import { Api, type TelegramClient } from "telegram"
 
 import { resolveConfig } from "../config.js"
-import { detectMarkdown, normalizeChatText, sendTextReply, splitChatTextParts } from "../handler.js"
+import { normalizeChatText, sendMediaReply, sendTextReply, splitChatTextParts } from "../handler.js"
 import {
 	buildInboundBody,
 	buildMediaDescription,
@@ -12,6 +12,7 @@ import {
 	splitCaption,
 	splitTextForTelegram,
 } from "../media.js"
+import { formatTelegramText } from "../telegram-format.js"
 
 it("sends ordinary messages without a quote and preserves forum roots and explicit replies", async () => {
 	const calls: unknown[] = []
@@ -36,6 +37,48 @@ it("sends ordinary messages without a quote and preserves forum roots and explic
 		[12, 12],
 		[91, 12],
 	])
+})
+
+it("sends ranges, hyphenated links and media captions as native entities", async () => {
+	const calls: Record<string, unknown>[] = []
+	const send = async (_: string, o: Record<string, unknown>) => {
+		calls.push(o)
+		return { id: 101 }
+	}
+	const client = { sendMessage: send, sendFile: send } as unknown as TelegramClient
+	const config = resolveConfig({})
+	const raw = "**тайминг**\n- 4-10 с\n- 0:00-0:02\n[исходник](https://example.com/a-b-c/d__e_f)"
+	const visible = "тайминг\n- 4-10 с\n- 0:00-0:02\nисходник"
+	await sendTextReply(client, config, "7", raw, { applyDelay: false })
+	await sendMediaReply(client, config, "7", Buffer.alloc(1), { applyDelay: false, caption: raw })
+	assert.equal(calls.length, 2)
+	for (const o of calls) {
+		assert.equal(o.parseMode, false)
+		assert.equal(o.message ?? o.caption, visible)
+		const [bold, link] = o.formattingEntities as Api.TypeMessageEntity[]
+		assert.ok(bold instanceof Api.MessageEntityBold)
+		assert.ok(link instanceof Api.MessageEntityTextUrl)
+		assert.equal(link.url, "https://example.com/a-b-c/d__e_f")
+		assert.equal(visible.slice(link.offset, link.offset + link.length), "исходник")
+	}
+})
+it("only falls back to literal text for known entity errors and never retries uncertain writes", async () => {
+	const calls: Record<string, unknown>[] = []
+	const client = {
+		sendMessage: async (_: string, o: Record<string, unknown>) => {
+			calls.push(o)
+			if (calls.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			if (calls.length === 3) throw Error("timeout")
+			return { id: 202 }
+		},
+	} as unknown as TelegramClient
+	const send = () =>
+		sendTextReply(client, resolveConfig({}), "7", "**4-10 с**", { applyDelay: false })
+	await send()
+	assert.equal(calls[1].message, "4-10 с")
+	assert.equal(calls[1].parseMode, false)
+	await assert.rejects(send, /timeout/)
+	assert.equal(calls.length, 3)
 })
 
 describe("media description", () => {
@@ -148,19 +191,38 @@ describe("media file names", () => {
 	})
 })
 
-describe("detectMarkdown", () => {
-	it("ignores plain text and unpaired markers", () => {
-		assert.equal(detectMarkdown("hello world"), undefined)
-		assert.equal(detectMarkdown("price is $10 (20% off)"), undefined)
-		assert.equal(detectMarkdown("5 * 3 = 15"), undefined)
+describe("native Telegram formatting", () => {
+	it("leaves unpaired markers, filenames, URLs and punctuation untouched", () => {
+		for (const sample of [
+			"__init__.py",
+			"https://example.org/a__b__c?from=1-2&to=3-4",
+			"a_b_c -1 +3 - 10-20",
+			"*без пары",
+			"5 * 3 * 2",
+			"тайм-коды 0:10-0:22",
+			"**не закрыто",
+			"[пример](javascript:alert(1))",
+		]) {
+			assert.deepEqual(formatTelegramText(sample), { text: sample, entities: [] })
+		}
 	})
-
-	it("detects paired formatting", () => {
-		assert.equal(detectMarkdown("this is *bold*"), "md2")
-		assert.equal(detectMarkdown("this is _italic_"), "md2")
-		assert.equal(detectMarkdown("run `npm install`"), "md2")
-		assert.equal(detectMarkdown("this is ~wrong~"), "md2")
-		assert.equal(detectMarkdown("the answer is ||42||"), "md2")
+	it("preserves offsets around emoji, code, spoilers and balanced URLs", () => {
+		const result = formatTelegramText(
+			"🐾 **кот** _лапа_ ||спойлер|| \x60a__b-c\x60 [вики](https://example.org/A_(B))",
+		)
+		assert.equal(result.text, "🐾 кот лапа спойлер a__b-c вики")
+		assert.deepEqual(
+			result.entities.map((e) => result.text.slice(e.offset, e.offset + e.length)),
+			["кот", "лапа", "спойлер", "a__b-c", "вики"],
+		)
+		assert.equal(result.entities[0].offset, 3)
+		assert.equal(
+			(result.entities.at(-1) as Api.MessageEntityTextUrl).url,
+			"https://example.org/A_(B)",
+		)
+		const pre = formatTelegramText("\x60\x60\x60js\nx = 4-10\n\x60\x60\x60")
+		assert.equal(pre.text, "x = 4-10\n")
+		assert.equal((pre.entities[0] as Api.MessageEntityPre).language, "js")
 	})
 })
 
@@ -222,4 +284,21 @@ describe("chat reply splitting", () => {
 	it("merges the tail when there are too many parts", () => {
 		assert.deepEqual(splitChatTextParts("1\n2\n3\n4\n5\n6", 4), ["1", "2", "3", "4\n5\n6"])
 	})
+})
+
+it("keeps the destination in the plain fallback when Telegram rejects the link markup", async () => {
+	const attempts: { message: string; parseMode?: string | false }[] = []
+	const client = {
+		sendMessage: async (_: string, o: { message: string }) => {
+			attempts.push(o)
+			if (attempts.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 85 }
+		},
+	} as unknown as TelegramClient
+	await sendTextReply(client, resolveConfig({}), "7", "[сайт](https://example.org/a-b-c)", {
+		applyDelay: false,
+	})
+	assert.equal(attempts[0].message, "сайт")
+	assert.match(attempts[1].message, /https:\/\/example.org\/a-b-c/)
+	assert.equal(attempts[1].parseMode, false)
 })

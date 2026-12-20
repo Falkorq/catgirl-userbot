@@ -2,9 +2,9 @@ import { readFile } from "node:fs/promises"
 
 import type { TelegramClient } from "telegram"
 import { Api } from "telegram"
-
 import type { PluginConfig } from "./config.js"
 import { throwIfAborted } from "./lifecycle.js"
+import { formatTelegramText } from "./telegram-format.js"
 
 export interface SendTextOptions {
 	/** Already laid out for Telegram. Even [] disables GramJS's default Markdown parser. */
@@ -48,24 +48,11 @@ async function applyTypingDelay(
 	await sleep(config.replyDelaySec * 1000)
 }
 
-/**
- * Detect intentional Markdown formatting and enable MarkdownV2 parse mode.
- * Only activates when paired markers are found (e.g. *bold*, _italic_, `code`).
- */
-export function detectMarkdown(text: string): "md2" | undefined {
-	const hasBold = /\*[^*]+\*/.test(text)
-	const hasItalic = /_[^_]+_/.test(text)
-	const hasCode = /`[^`]+`/.test(text)
-	const hasStrike = /~[^~]+~/.test(text)
-	const hasSpoiler = /\|\|[^|]+\|\|/.test(text)
-	return hasBold || hasItalic || hasCode || hasStrike || hasSpoiler ? "md2" : undefined
-}
-
 function isMarkdownParseError(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error)
 	return (
 		message.includes("ENTITY_BOUNDS_INVALID") ||
-		message.includes("MD2") ||
+		message.includes("ENTITY_MENTION_USER_INVALID") ||
 		message.toLowerCase().includes("parse entities")
 	)
 }
@@ -142,14 +129,16 @@ export async function sendTextReply(
 		await applyTypingDelay(client, config, targetPeer, false)
 	}
 
-	const parseMode = options.formattingEntities ? undefined : detectMarkdown(normalizedText)
+	const formatted = options.formattingEntities
+		? { text: normalizedText, entities: options.formattingEntities }
+		: formatTelegramText(normalizedText)
 	const replyTo = options.replyToMessageId ?? options.threadId
 	throwIfAborted(options.signal)
 	try {
 		return (await client.sendMessage(targetPeer, {
-			message: normalizedText,
-			formattingEntities: options.formattingEntities,
-			parseMode,
+			message: formatted.text,
+			formattingEntities: formatted.entities,
+			parseMode: options.formattingEntities ? undefined : false,
 			// GramJS only builds InputReplyToMessage when replyTo is present; a topic
 			// message therefore needs the topic root as the reply anchor.
 			replyTo,
@@ -157,10 +146,14 @@ export async function sendTextReply(
 			silent: options.silent,
 		})) as Api.Message
 	} catch (error) {
-		if (!parseMode || !isMarkdownParseError(error)) throw error
 		throwIfAborted(options.signal)
+		if (options.formattingEntities || !formatted?.entities.length || !isMarkdownParseError(error))
+			throw error
 		return (await client.sendMessage(targetPeer, {
-			message: normalizedText,
+			message: formatted.entities.some((e) => e instanceof Api.MessageEntityTextUrl)
+				? normalizedText
+				: formatted.text,
+			parseMode: false,
 			replyTo,
 			topMsgId: options.threadId,
 			silent: options.silent,
@@ -188,14 +181,19 @@ export async function sendMediaReply(
 		upload = Object.assign(file, { name: options.fileName }) as NamedBuffer
 	}
 
-	const parseMode = options.caption ? detectMarkdown(options.caption) : undefined
+	const formatted = options.formattingEntities
+		? { text: options.caption, entities: options.formattingEntities }
+		: options.caption
+			? formatTelegramText(options.caption)
+			: undefined
 	const replyTo = options.replyToMessageId ?? options.threadId
 	throwIfAborted(options.signal)
 	try {
 		return (await client.sendFile(targetPeer, {
 			file: upload,
-			caption: options.caption,
-			parseMode,
+			caption: formatted?.text,
+			formattingEntities: formatted?.entities,
+			parseMode: false,
 			replyTo,
 			topMsgId: options.threadId,
 			silent: options.silent,
@@ -203,11 +201,15 @@ export async function sendMediaReply(
 			voiceNote: options.audioAsVoice,
 		})) as Api.Message
 	} catch (error) {
-		if (!parseMode || !isMarkdownParseError(error)) throw error
 		throwIfAborted(options.signal)
+		if (options.formattingEntities || !formatted?.entities.length || !isMarkdownParseError(error))
+			throw error
 		return (await client.sendFile(targetPeer, {
 			file: upload,
-			caption: options.caption,
+			caption: formatted.entities.some((e) => e instanceof Api.MessageEntityTextUrl)
+				? options.caption
+				: formatted.text,
+			parseMode: false,
 			replyTo,
 			topMsgId: options.threadId,
 			silent: options.silent,

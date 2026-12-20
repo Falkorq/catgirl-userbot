@@ -225,3 +225,19 @@ it("a service notification cannot link two adjacent private messages", async (t)
 		onExchange: () => assert.fail("not an adjacent reply"),
 	})
 })
+
+it("remembers Yuki's most recent checked drawing per mood across restarts without sharing contacts", async (t) => {
+	const options = await fixture(t)
+	let at = 1000
+	const open = () => openStickerPreferences({ ...options, now: () => at })
+	const a = await open()
+	a.noteDrawing("5474483311118135349")
+	a.noteDrawing("unknown")
+	await a.flush()
+	const b = await open()
+	assert.equal(b.lastDrawing("play"), "5474483311118135349")
+	assert.equal(b.lastDrawing("cheer"), undefined)
+	assert.deepEqual(b.contacts(at), [])
+	at += 86400000
+	assert.equal(b.lastDrawing("play"), undefined)
+})

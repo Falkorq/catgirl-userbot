@@ -10,6 +10,7 @@ const matches = (message: string) =>
 it("keeps direct questions, middle vocatives, real handles and custom aliases", () => {
 	for (const text of [
 		"Юки?",
+		"посмотри пост юки, ты его видела?",
 		"ЮКИ, ты тут?",
 		"а ты, юки, как думаешь?",
 		"что скажешь юки?",
@@ -27,6 +28,9 @@ it("keeps direct questions, middle vocatives, real handles and custom aliases", 
 it("does not promote a passing reference, comparison or third-person question to a summons", () => {
 	for (const text of [
 		"такой же ии как юки",
+		"пост юки",
+		"а юки еще не на сервере?",
+		"это пост Юки про котов",
 		"куратор, спроси у юки",
 		"он про юки?",
 		"скажи юки спасибо",

@@ -241,7 +241,7 @@ it("does not dispatch on shutdown or retry formatting after the account stops", 
 		sendMessage: async () => {
 			calls++
 			stop.abort()
-			throw new Error("MD2")
+			throw new Error("ENTITY_BOUNDS_INVALID")
 		},
 	} as unknown as TelegramClient
 	const send = () =>

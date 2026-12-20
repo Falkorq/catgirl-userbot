@@ -72,6 +72,7 @@ export async function openStickerPreferences(options: Options) {
 	const now = options.now ?? Date.now
 	const rows = new Map<string, StoredPreference>()
 	const imported = new Set<string>()
+	const lastDrawing = new Map<string, { id: string; at: number }>()
 	const withdrawn = new Set<string>()
 	let failed = false
 	let tail = Promise.resolve()
@@ -98,6 +99,17 @@ export async function openStickerPreferences(options: Options) {
 		const data = JSON.parse(await readFile(path, "utf8"))
 		if (data?.version !== 1 || data.account !== account || !Array.isArray(data.rows))
 			throw new Error("Invalid sticker preference record")
+		if (Array.isArray(data.lastDrawing))
+			for (const item of data.lastDrawing.slice(-32)) {
+				const drawing = item && drawingById.get(item.id)
+				if (
+					drawing &&
+					Number.isSafeInteger(item.at) &&
+					item.at <= now() &&
+					now() - item.at < 86400000
+				)
+					lastDrawing.set(drawing.mood, { id: item.id, at: item.at })
+			}
 		for (const [source, target] of [
 			[data.importRevision === 2 ? data.imported : undefined, imported],
 			[data.withdrawn, withdrawn],
@@ -147,6 +159,7 @@ export async function openStickerPreferences(options: Options) {
 		if (options.dryRun) return
 		const body = JSON.stringify({
 			version: 1,
+			lastDrawing: [...lastDrawing.values()].filter((item) => now() - item.at < 86400000),
 			account,
 			rows: [...rows.values()],
 			importRevision: 2,
@@ -390,6 +403,16 @@ export async function openStickerPreferences(options: Options) {
 		forget,
 		backfill,
 		preferredIds,
+		noteDrawing(id: string) {
+			const drawing = drawingById.get(id)
+			if (!drawing) return
+			lastDrawing.set(drawing.mood, { id, at: now() })
+			save()
+		},
+		lastDrawing(mood: Emotion) {
+			const item = lastDrawing.get(mood)
+			return item && item.at <= now() && now() - item.at < 86400000 ? item.id : undefined
+		},
 		contacts,
 		flush: async () => {
 			await tail

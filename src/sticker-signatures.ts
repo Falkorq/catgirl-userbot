@@ -49,9 +49,12 @@ export async function checkedSignature(
 	recent: readonly string[],
 	preferred: readonly string[] = [],
 	pick: (n: number) => number = randomInt,
+	lastPick?: string,
 ): Promise<InstalledSticker | undefined> {
 	const excluded = [...recent, ...recentDrawingIds(client)]
-	const choice = pickDrawing(mood, excluded, preferred, pick)
+	const choice =
+		(lastPick ? pickDrawing(mood, [...excluded, lastPick], preferred, pick) : undefined) ??
+		pickDrawing(mood, excluded, preferred, pick)
 	if (!choice) return
 	try {
 		const items = await getStickerSetDocuments(client, accountId, choice.pack)

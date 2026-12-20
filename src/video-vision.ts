@@ -4,7 +4,9 @@ import type {
 } from "openclaw/plugin-sdk/channel-inbound"
 import type { PluginRuntime } from "openclaw/plugin-sdk/core"
 import { Api, type TelegramClient } from "telegram"
-import { replySource } from "./inbound-turns.js"
+import { sourceChannel } from "./comment-thread.js"
+import { localReplyId, replySource } from "./inbound-turns.js"
+import { raceWithAbort } from "./lifecycle.js"
 import { extractInboundMedia } from "./media.js"
 import { localMediaParent, rasterPreview } from "./sticker-vision.js"
 import { videoByteLimit, videoFrames } from "./video-frames.js"
@@ -14,11 +16,19 @@ function video(message: Api.Message) {
 	return media?.type === "video" && !media.animation
 }
 
-export function asksForFrames(text: string) {
+export function asksForFrames(text: string, directVideo = false) {
+	const prompt = text.trim().replace(/^(?:юки|yuki)[\s,!:]+/iu, "")
+	const shortQuestion =
+		directVideo &&
+		prompt.length <= 150 &&
+		/[?？]|^(?:ну как|как оно|глянь|а это|вот это|это как|что скажешь|нравится|нравки|зацени)(?!\p{L})/iu.test(
+			prompt,
+		)
 	return (
-		/коллаж|посмотр|глянь|взглян|как тебе|что думаешь|ролик|видео|видос|кадр|монтаж|эдит|анимаци|оцени|(?:ч[еёо]|что|кто) (?:там|на н[её]м|видно|происходит|видишь)/iu.test(
-			text,
-		) &&
+		(shortQuestion ||
+			/танц(?:ев|у)|станц|повторила бы|склейк|коллаж|посмотр|глянь|взглян|как тебе|что думаешь|ролик|видео|видос|кадр|монтаж|эдит|анимаци|оцени|(?:ч[еёо]|что|кто) (?:там|на н[её]м|видно|происходит|видишь)/iu.test(
+				text,
+			)) &&
 		!/(?:не (?:надо |нужно )?(?:смотр|гляд|открыва|скачива|собира|анализир|разбира)|не (?:надо|нужно) (?:его )?посмотр)/iu.test(
 			text,
 		)
@@ -32,6 +42,7 @@ export function quotedVideo(params: {
 	parent?: Api.Message
 	ancestor?: Api.Message
 	toSelf: boolean
+	addressed?: boolean
 	text: string
 	allowed: (sender: string) => boolean
 }): Api.Message | undefined {
@@ -40,9 +51,9 @@ export function quotedVideo(params: {
 		!parent ||
 		!messages.length ||
 		messages.some((m) => m.media || m.fwdFrom) ||
-		!asksForFrames(params.text) ||
+		!asksForFrames(params.text, !!params.addressed && video(parent)) ||
 		!localMediaParent(replySource(messages), parent) ||
-		parent.fwdFrom
+		(parent.fwdFrom && !(params.addressed && sourceChannel(parent)))
 	)
 		return
 	const target = video(parent)
@@ -52,14 +63,102 @@ export function quotedVideo(params: {
 			: undefined
 	if (
 		!target ||
-		target.fwdFrom ||
+		(target.fwdFrom && !(params.addressed && sourceChannel(target))) ||
+		target.noforwards ||
 		!video(target) ||
-		!target.senderId ||
-		!params.allowed(String(target.senderId)) ||
+		!(target.senderId || sourceChannel(target)) ||
+		!params.allowed(sourceChannel(target) ?? String(target.senderId)) ||
 		messages.some((m) => m.id === target.id)
 	)
 		return
 	return target
+}
+
+type VideoScope = { chatId: string; threadId?: number; senderId: string }
+// The first response can be a plain bubble with no Telegram reply header.
+// Remember only its receipt and the referenced clip, never an ambient "last video".
+export function createVideoReceipts(now = Date.now) {
+	const refs = new Map<string, { id: number; doc: string; at: number }>()
+	const key = (s: VideoScope, id: number) =>
+		JSON.stringify([s.chatId, s.threadId ?? 0, s.senderId, id])
+	function remember(s: VideoScope, id: number, clip: Api.Message) {
+		const media = extractInboundMedia(clip)
+		if (
+			!Number.isSafeInteger(id) ||
+			id <= clip.id ||
+			String(clip.chatId) !== s.chatId ||
+			clip.noforwards ||
+			!media?.fileId ||
+			!video(clip)
+		)
+			return
+		refs.set(key(s, id), { id: clip.id, doc: media.fileId, at: now() })
+		while (refs.size > 96) refs.delete(refs.keys().next().value!)
+	}
+	async function follow(
+		s: VideoScope,
+		quoted: Api.Message,
+		parent: Api.Message | undefined,
+		request: string,
+		read: (id: number) => Promise<Api.Message | undefined>,
+		allowed: (sender: string) => boolean,
+		signal: AbortSignal,
+	) {
+		if (
+			!parent?.out ||
+			parent.fwdFrom ||
+			parent.viaBotId ||
+			!localMediaParent(quoted, parent) ||
+			String(quoted.chatId) !== s.chatId ||
+			String(quoted.senderId) !== s.senderId ||
+			quoted.fwdFrom ||
+			quoted.viaBotId ||
+			quoted.replyTo?.quoteText ||
+			!asksForFrames(request) ||
+			signal.aborted
+		)
+			return
+		const k = key(s, localReplyId(quoted)!)
+		const hit = refs.get(k)
+		if (!hit) return
+		if (now() < hit.at || now() - hit.at >= 10 * 60000) {
+			refs.delete(k)
+			return
+		}
+		const clip = await raceWithAbort(
+			read(hit.id),
+			AbortSignal.any([signal, AbortSignal.timeout(2200)]),
+		).catch(() => undefined)
+		const topic = clip?.replyTo?.forumTopic
+			? (clip.replyTo.replyToTopId ?? clip.replyTo.replyToMsgId)
+			: undefined
+		if (
+			!clip ||
+			clip.id !== hit.id ||
+			String(clip.chatId) !== s.chatId ||
+			signal.aborted ||
+			topic !== s.threadId ||
+			clip.noforwards ||
+			clip.viaBotId ||
+			(clip.fwdFrom && !sourceChannel(clip)) ||
+			!video(clip) ||
+			extractInboundMedia(clip)?.fileId !== hit.doc
+		)
+			return
+		const author = sourceChannel(clip) ?? clip.senderId?.toString()
+		if (author && allowed(author)) return clip
+	}
+	return {
+		remember,
+		follow,
+		forget: (s: VideoScope) => {
+			for (const k of refs.keys())
+				if (
+					k.startsWith(`${JSON.stringify([s.chatId, s.threadId ?? 0, s.senderId]).slice(0, -1)},`)
+				)
+					refs.delete(k)
+		},
+	}
 }
 
 type VideoInput = {

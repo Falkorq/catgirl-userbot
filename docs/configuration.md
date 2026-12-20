@@ -44,6 +44,36 @@ Merge these keys under `channels.telegram-userbot`. The sample lets one person a
 | `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. |
 | `always` | Consider every admitted message. The agent can still choose silence. | Рассматривать все разрешённые сообщения. Юки всё ещё может промолчать. |
 
+## Channel posts
+
+Set `groupOperations` under `channels.telegram-userbot` to let trusted people make requests from a group. This also enables profile changes, media delivery and scheduled messages. The sender needs an explicit numeric command grant, admission to DMs and access to that group. A wildcard or role label alone grants no account access.
+
+Включи `groupOperations` в разделе `channels.telegram-userbot`, если доверенные участники будут давать поручения из группы. Кроме работы с каналами, эта настройка разрешает менять профиль Юки, отправлять вложения и ставить отложенные сообщения. Участнику нужен явный доступ к командам по числовому ID, допуск к личке и доступ к этой группе.
+
+```json
+{
+  "groupOperations": true,
+  "publications": [
+    { "id": "-1001234500011", "handle": "example_studio", "style": "main", "automatic": false },
+    { "id": "-1001234500022", "handle": "example_outtakes", "style": "casual", "automatic": false }
+  ]
+}
+```
+
+Replace the example IDs and handles together. Telegram must confirm the same broadcast channel and the required rights. Keep the discussion group in `groups`, with its own ID. Use one channel per style. To allow occasional original posts, set `automatic` on that channel and enable `autonomy` separately. Requested posts work with `automatic` turned off.
+
+Замени и ID, и юзернейм каждого канала. Юки сверит их с Telegram и проверит права. У группы обсуждений свой ID в `groups`. Для каждого стиля можно подключить один канал. Чтобы Юки иногда сама публиковала посты, включи `automatic` у нужного канала и отдельно `autonomy`. В примере выше доступны публикации по просьбе.
+
+| Request | What happens · Результат |
+|---|---|
+| «юки, как тебе концовка?» + ссылка на пост | Yuki reads the post and discusses it in the group. Юки читает пост и отвечает в группе. |
+| «убери ссылку и добавь своё селфи» + ссылка на пост | One edit keeps the original post ID. Юки прикрепляет текущую аватарку и убирает ссылки одной правкой. |
+| «сократи последнюю строку» в ответ на подтверждение | The same operator can refer to the post by replying in the same thread for ten minutes. Привязка действует десять минут в той же ветке для автора запроса. |
+
+Yuki checks the post again before editing and after the write. If another editor changed it, read the current version before trying again. Albums are outside the single-post editor. A fresh channel request can use an attached image or Yuki’s current avatar.
+
+Перед сохранением Юки сверяет версию поста, а после правки проверяет результат. Если другой редактор успел что-то изменить, сначала нужно прочитать обновлённый пост. Редактор работает с одиночными постами. К новой публикации можно приложить присланное фото или текущую аватарку Юки.
+
 ## Stickers after a reply
 
 To let Yuki add a sticker after a short reply in a regular group, merge these fields into that group's numeric entry. Keep the existing sender list and moderation setting. This option is off by default and does not let Yuki start a conversation.

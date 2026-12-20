@@ -11,7 +11,7 @@ Yuki can remember who promised to finish a show, ask about it later, or let a si
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-2026.12.10-7059d4?style=flat-square)](openclaw.plugin.json)
 [![Telegram](https://img.shields.io/badge/Telegram-MTProto-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://core.telegram.org/api)
-[![Tests](https://img.shields.io/badge/tests-899_passed-238636?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-941_passed-238636?style=flat-square)](#verification)
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
@@ -81,6 +81,7 @@ Start with an empty allowlist. Add capabilities one at a time. Review the [confi
 | `allowFrom` and `denyFrom` | Numeric DM senders and exclusions. Denials win. |
 | `groupPolicy`, `groups`, `groups.<id>.allowFrom` | Which rooms and which speakers in those rooms may reach Yuki. |
 | `commands.allowFrom["telegram-userbot"]` | Privileged command access. An authorized private session can expose account operations if the host enables the optional `telegram_userbot` tool. Keep this list small. |
+| `groupOperations` and `publications` | [Group requests and channel editing](docs/configuration.md#channel-posts). Automatic posts are opt-in per channel. |
 | `prioritySenders` | Labels for verified `owner`, `reviewer` and `moderator` IDs. A label alone grants no permission. |
 | `replyPacing` | Budget for the typing delay. Time spent generating the first message counts toward the delay. |
 
@@ -106,11 +107,17 @@ Every five minutes the scheduler checks for an eligible event. A small, isolated
 - **Channel posts.** A separate opt-in can reply once to a new post or album in a verified discussion group. These replies have their own deduplication ledger and are outside the starter quota.
 - **Exact reminders.** Authorized account tools can schedule Telegram messages. The five-minute loop is for optional conversations.
 
+## Channel editing
+
+Send a post link and ask Yuki to shorten the caption, remove links or replace the photo. She reads the original and edits it in place. Reply to her confirmation within ten minutes to continue working on that post. For a virtual selfie, she uses her current Telegram profile picture.
+
+[Channel setup](docs/configuration.md#channel-posts) · [Editor](src/channel-edit.ts) · [How Yuki identifies the post](src/channel-context.ts)
+
 ## Moderation
 
 The [12 command forms](src/group-commands.ts) cover warnings, restrictions, deletion and history. Use a direct reply to identify the target. For example, `/warn flood` records a warning, `/mute 2h flood` requests a timed restriction and `/history` shows the target's record. Three active warnings in seven days trigger a seven-day restriction when permitted.
 
-Group tools are scoped to the current room. Owners, trusted command IDs, the account itself and Telegram admins are protected. The optional admin-bot deletion exception is limited to an explicitly requested message. Spam cleanup after a confirmed ban and profile checks require separate room settings. [Read the operational limits](docs/configuration.md#moderation) before enabling either.
+Moderation and group history searches stay in the current room. Owners, trusted command IDs, the account itself and Telegram admins are protected. The optional admin-bot deletion exception is limited to an explicitly requested message. Spam cleanup after a confirmed ban and profile checks require separate room settings. [Read the operational limits](docs/configuration.md#moderation) before enabling either.
 
 ## Architecture
 
@@ -141,13 +148,13 @@ npm test
 npm run stats
 ```
 
-The public build passed **899 tests** across **81 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
+The public build passed **941 tests** across **85 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
 
 | TypeScript | Files | Physical lines | Code lines |
 |---|---:|---:|---:|
-| Runtime | 85 | 29,609 | 27,681 |
-| Tests and helpers | 82 | 23,030 | 22,092 |
-| **Total** | **167** | **52,639** | **49,773** |
+| Runtime | 90 | 31,813 | 29,838 |
+| Tests and helpers | 86 | 24,314 | 23,359 |
+| **Total** | **176** | **56,127** | **53,197** |
 
 ## Credits
 

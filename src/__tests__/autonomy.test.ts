@@ -222,6 +222,7 @@ it("does not deliver an outdated decision or run another decision on a second ti
 	await Promise.all([a.tick(), a.tick()])
 	clock.at += 24 * hour
 	await a.tick()
+	await a.flush()
 	assert.equal(calls, 1)
 	assert.deepEqual(sent, [])
 })

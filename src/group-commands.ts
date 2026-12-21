@@ -39,6 +39,7 @@ const OWNER_ONLY_GROUP_COMMANDS = new Set([
 	"plugins",
 	"restart",
 	"send",
+	"status",
 	"trajectory",
 	"update",
 ])
@@ -49,7 +50,13 @@ export function isOwnerOnlyGroupCommand(text: string): boolean {
 	const match = normalizeMentionText(text)
 		.trimStart()
 		.match(/^(?:(?:@[a-z0-9_]+|юки|yuki)[\s,:]+)*\/([a-z0-9_-]+)(?=@|\s|:|$)/u)
-	return !!match && OWNER_ONLY_GROUP_COMMANDS.has(match[1])
+	// Shared rooms can also contain music bots. A bare audio request is
+	// theirs, but an explicit question to Yuki about audio remains ordinary chat.
+	return (
+		!!match &&
+		(OWNER_ONLY_GROUP_COMMANDS.has(match[1]) ||
+			(match[1] === "audio" && /^\/audio(?=\s|$)/u.test(normalizeMentionText(text).trimStart())))
+	)
 }
 
 /** Drop operator guidance as a whole, before any formatting, media or splitting. */

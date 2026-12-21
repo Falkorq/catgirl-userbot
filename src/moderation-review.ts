@@ -100,12 +100,23 @@ const ADDRESSEE = /^(?:эй )?(?:@[a-z][a-z0-9_]{3,31} (?:ты )?|ты )(?:пр�
 const DIRECT_ABUSE = /^(?:сдохни|убейся|мразь|ублюдок|чмо|гнида)(?: |$)/u
 const COMPOUND_ABUSE =
 	/^(?:туп(?:ой|ая|ое)|ебан(?:ый|ая|ое)|кончен(?:ый|ая|ое)) (?:урод(?:ина)?|дебил(?:ка)?|идиот(?:ка)?|мразь|ублюдок|чмо|гнида|тварь)(?: |$)/u
+// These short forms are high-confidence attacks even without a visible
+// addressee. Mild insults remain contextual so a joke or quoted speech does
+// not open a moderation turn.
+const STANDALONE_ABUSE =
+	/^(?:пош(?:е|ё)л[аи]? нахуй|иди убейся|сдохни|ебанашк[аиу]|идиоти[яе]|туп(?:ой|ая|ое)|кончен(?:ый|ая|ое))(?:!|[. ]|$)/u
+
+export function isStandaloneSevereAbuse(text: string): boolean {
+	const item = candidate(text)
+	return !!item && STANDALONE_ABUSE.test(item.words)
+}
 
 export function shouldReviewForModeration(text: string): boolean {
 	const item = candidate(text)
 	if (!item) return false
 	const { raw, withoutLinks, words } = item
 	if (explicitPitch(words, raw, withoutLinks)) return true
+	if (STANDALONE_ABUSE.test(words)) return true
 	const predicate = words.replace(ADDRESSEE, "")
 	if (predicate !== words && (DIRECT_ABUSE.test(predicate) || COMPOUND_ABUSE.test(predicate)))
 		return true

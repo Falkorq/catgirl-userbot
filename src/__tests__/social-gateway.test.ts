@@ -1116,6 +1116,9 @@ it("keeps a video attached across Yuki's reply and ignores unrelated follow-ups"
 		replyTo: replyTo(73).replyTo,
 	})
 	rows!.set(75, yuki)
+	await inbound(8, "Юки шо думаешь", replyTo(71))
+	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки/u)
+	assert.equal((turns.at(-1)!.media as { messageId: string }[])[0].messageId, "71")
 	await inbound(8, "юки это кто", replyTo(71))
 	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки.*только обложка/u)
 	await inbound(8, "нет, посмотри видео", replyTo(75))

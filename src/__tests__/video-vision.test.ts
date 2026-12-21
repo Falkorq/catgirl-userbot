@@ -206,6 +206,9 @@ it("only follows a verified direct quote or a reply via Yuki to the same local v
 	])
 		assert.equal(quotedVideo({ ...params, ...change }), undefined)
 	assert.equal(asksForFrames("юки глянь по кадрам"), true)
+	assert.equal(asksForFrames("Юки шо думаешь"), false)
+	assert.equal(asksForFrames("юки шо думаешь но не смотри видео", true), false)
+	assert.equal(asksForFrames("юки шоколад", true), false)
 })
 
 it("continues a clip discussion through an unquoted delivered bubble without searching adjacent messages", async () => {
@@ -269,6 +272,9 @@ it("answers a short question about the clip and follows the original speaker thr
 		"Юки, кто это",
 		"а это что",
 		"кто слева на экране",
+		"Юки шо думаешь",
+		"ну шо скажешь",
+		"юки, що думаєш",
 		"что тут происходит",
 	]) {
 		assert.equal(

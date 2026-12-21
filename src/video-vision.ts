@@ -19,7 +19,7 @@ function video(message: Api.Message) {
 export function asksForFrames(text: string, directVideo = false) {
 	const prompt = text.trim().replace(/^(?:юки|yuki)[\s,!:]+/iu, "")
 	const visualSubject =
-		/^(?:(?:ну|а|так|вот)\s+){0,3}(?:(?:эт[оа]|тут|там|здесь)\s+)?(?:кто|что|ч[еоё]|уто)(?=$|[\s,.!?])/iu.test(
+		/^(?:(?:ну|а|так|вот)\s+){0,3}(?:(?:эт[оа]|тут|там|здесь)\s+)?(?:кто|что|ч[еоё]|шо|ш[её]|що|уто)(?=$|[\s,.!?])/iu.test(
 			prompt,
 		)
 	const shortQuestion =

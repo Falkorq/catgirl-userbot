@@ -114,7 +114,7 @@ export function guardResearchTool(
 	ctx: { agentId?: string; sessionKey?: string },
 ): Decision {
 	if (moderationTurn.getStore()?.chatOnly)
-		return deny("В этом личном диалоге доступна только переписка. Ответь обычным текстом.")
+		return deny("В этом диалоге доступна только переписка. Ответь обычным текстом.")
 	const key = ctx.sessionKey?.toLowerCase()
 	if (
 		!key &&

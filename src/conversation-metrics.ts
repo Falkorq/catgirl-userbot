@@ -16,7 +16,8 @@ type Sample = {
 	continued: boolean
 	text: string
 }
-type StickerSource = "requested" | "unclear" | "model" | "standalone" | "afterText" | "initiative"
+type StickerSource =
+	"requested" | "unclear" | "model" | "standalone" | "afterText" | "initiative" | "decline"
 type Counters = {
 	skips: Record<"stale" | "cancelled" | "partial" | "unconfirmed", number>
 	deliberateSilence: number

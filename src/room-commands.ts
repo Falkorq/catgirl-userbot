@@ -52,3 +52,17 @@ export function ignoreRoomCommand(input: RoomCommand): boolean {
 	if (replySenderId && verifiedId) return replySenderId === selfId
 	return replyOut === true && (!replySenderId || /^[1-9]\d*$/u.test(replySenderId))
 }
+
+// A reply about the layout of our previous warning is not a new offense.
+// Never emit an Iris trigger against the person suggesting the edit.
+export function isWarnFormattingRequest(text: string, ownReply?: string) {
+	if (!ownReply || !/^(?:[!/.+]?варн|\/warn)(?=$|\s)/iu.test(ownReply.trim())) return false
+	const s = text.toLowerCase().replace(/ё/gu, "е").replace(/\s+/gu, " ").trim()
+	return (
+		s.length <= 180 &&
+		!/@|https?:|\/(?:warn|mute|ban)|(?:другому|следующему|еще один|новый варн)/u.test(s) &&
+		/(?:с (?:новой|другой) строк|на (?:новой|отдельной|второй|следующей) строк|перенос строк|причин\p{L}*.{0,30}(?:ниже|строк|отдельно)|(?:поменяй|исправь|поправь|измени|переделай).{0,20}(?:формат|оформление|разметку)|^(?:давай )?(?:заново|повтори|переделай)[!. ]*$)/u.test(
+			s,
+		)
+	)
+}

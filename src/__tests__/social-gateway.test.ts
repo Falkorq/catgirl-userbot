@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it, type TestContext } from "node:test"
@@ -8,6 +8,7 @@ import bigInt from "big-integer"
 import type { PluginRuntime } from "openclaw/plugin-sdk/core"
 import { Api, type TelegramClient } from "telegram"
 import { NewMessage, Raw } from "telegram/events/index.js"
+import { invalidateStickerCache } from "../actions.js"
 import { loadCatchUpState, resolveCatchUpStorePath } from "../catchup-store.js"
 import { openCompanyMemory } from "../company-memory.js"
 import { resolveConfig } from "../config.js"
@@ -23,6 +24,7 @@ import { moderationTurn } from "../moderation-turn.js"
 import { askReviewTarget } from "../reply-offers.js"
 import { guardResearchTool } from "../research-helper.js"
 import { openSocialMemory } from "../social-memory.js"
+import { drawings } from "../sticker-drawings.js"
 
 const group = "-42"
 const channel = "telegram-userbot"
@@ -77,6 +79,8 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 4000) 
 }
 
 type RoomPolicy = {
+	declineTasksFrom?: string[]
+	declineBulkTasks?: boolean
 	publicationTest?: boolean
 	groupOperations?: boolean
 	warnOnClarificationBy?: "moderator"
@@ -192,6 +196,7 @@ async function start(
 			[channel]: {
 				apiId: 1,
 				groupOperations: roomPolicy.groupOperations,
+				declineTasksFrom: roomPolicy.declineTasksFrom,
 				apiHash: "fixture",
 				sessionString: "fixture",
 				prioritySenders,
@@ -214,6 +219,10 @@ async function start(
 		},
 	}
 	const accountId = "social-test"
+	if (roomPolicy.declineBulkTasks || roomPolicy.declineTasksFrom) {
+		invalidateStickerCache(accountId)
+		t.after(() => invalidateStickerCache(accountId))
+	}
 	const publications = roomPolicy.publicationTest
 		? [
 				{ id: "-10022222", handle: "my_edits", style: "main", automatic: true },
@@ -466,6 +475,34 @@ async function start(
 			}
 			if (rpc instanceof Api.messages.GetAllStickers)
 				return { sets: [{ id: bigInt(1), accessHash: bigInt(1), title: "cats" }] }
+			if (
+				(roomPolicy.declineBulkTasks || roomPolicy.declineTasksFrom) &&
+				rpc instanceof Api.messages.GetStickerSet &&
+				rpc.stickerset instanceof Api.InputStickerSetShortName
+			) {
+				const name = rpc.stickerset.shortName
+				const available = drawings.filter((d) => d.pack === name)
+				return {
+					set: { id: bigInt(available[0].setId), title: name, shortName: name },
+					documents: available.map(
+						(d) =>
+							new Api.Document({
+								id: bigInt(d.id),
+								fileReference: Buffer.from([1]),
+								mimeType: "image/webp",
+								attributes: [
+									new Api.DocumentAttributeSticker({
+										alt: "😐",
+										stickerset: new Api.InputStickerSetID({
+											id: bigInt(d.setId),
+											accessHash: bigInt.one,
+										}),
+									}),
+								],
+							} as never),
+					),
+				}
+			}
 			if (rpc instanceof Api.messages.GetStickerSet)
 				return {
 					documents: [
@@ -692,6 +729,27 @@ async function start(
 				if (ctxPayload.RawBody === "ответь реплаем")
 					await deliver({ text: "вот", replyToId: currentId })
 			}
+			if (ctxPayload.RawBody === "Юки, давай ты сама?") {
+				assert.equal(moderationTurn.getStore()?.chatOnly, true)
+				for (const toolName of ["exec", "message", "sessions_spawn", "telegram_userbot"]) {
+					const decision = guardResearchTool(
+						{ toolName, params: {} },
+						{ agentId: "userbot", sessionKey: "agent:userbot:telegram-userbot:group:-42" },
+					)
+					assert.ok(decision && "block" in decision && decision.block)
+				}
+				await plain("<decline_task>")
+			}
+			if (ctxPayload.RawBody === "Юки скинь третье видео") {
+				const file = join(workspace, "fake-clip.bin")
+				await writeFile(file, "<!doctype html><html><title>Login</title></html>")
+				await deliver({ text: "вот видео", mediaUrl: file })
+				await plain("отправила")
+			}
+			if (ctxPayload.RawBody === "Юки, ты тут про старый том?") {
+				await plain("word ".repeat(1200))
+				await plain("extra text")
+			}
 			if (ctxPayload.RawBody === "Юки, помоги выбрать") {
 				await beforeAnswer?.()
 				await plain(question)
@@ -794,6 +852,7 @@ async function start(
 		prioritySenders,
 		publications,
 		groupOperations: roomPolicy.groupOperations,
+		declineTasksFrom: roomPolicy.declineTasksFrom,
 		replyPacing: {
 			enabled: pacing,
 			...(discussion ? { maxGroupSec: 0, ...(direct ? { maxDirectSec: 0 } : {}) } : {}),
@@ -2081,6 +2140,7 @@ it("does not promote references, forwarded names, quotes or URLs to direct group
 	const { inbound, turns } = await start(t)
 	const foreign = { replyTo: { replyToMsgId: 80 } }
 	await inbound(20, "он такой же как Юки", foreign)
+	await inbound(20, "Как те юки", foreign)
 	await inbound(20, "а Юки вообще может заходить в профили?")
 	await inbound(20, "он сказал «Юки, ответь»")
 	await inbound(20, "вот https://example.org/юки")
@@ -2973,4 +3033,110 @@ it("sends a multi-part draft by reply as a single unchanged channel post through
 	await f.inbound(7, "юки запости в @my_edits это", replyTo(103))
 	assert.deepEqual(f.profileCalls, ["начинаем в семь\n\nзахватите чай"])
 	assert.equal(f.sent.at(-1), "запостила в основной")
+})
+
+async function startTaskRoom(t: TestContext, policy: RoomPolicy) {
+	return start(
+		t,
+		["7", "8", "9"],
+		true,
+		false,
+		0,
+		undefined,
+		true,
+		false,
+		1,
+		undefined,
+		false,
+		false,
+		false,
+		false,
+		false,
+		false,
+		policy,
+	)
+}
+
+it("answers both authors with one refusal and a reviewed sticker each, never a model turn or a repeat", async (t) => {
+	const f = await startTaskRoom(t, { declineTasksFrom: ["17"], declineBulkTasks: true })
+	const id = await f.push(17, "перескажи войну и мир детально", replyTo(81))
+	await f.checkpoint(id)
+	await f.inbound(17, "нужно 60% текста от ориг размера книги", replyTo(81))
+	const other = await f.push(18, "Давай детальнее на 3к слов", replyTo(81))
+	await f.checkpoint(other)
+	await f.inbound(19, "Юки сгенерируй 10000 строк")
+	assert.deepEqual(f.turns, [])
+	assert.deepEqual(f.sent, ["не", "не"])
+	assert.deepEqual(f.quoted, [String(id), String(other)])
+	assert.deepEqual(f.expressions, [
+		{ kind: "sticker", id },
+		{ kind: "sticker", id: other },
+	])
+	assert.deepEqual(f.staffActions, [])
+	await f.inbound(17, "Юки, как настроение?")
+	await f.inbound(18, "Юки, помоги выбрать")
+	assert.deepEqual(
+		f.turns.map((turn) => turn.RawBody),
+		["Юки, как настроение?", "Юки, помоги выбрать"],
+	)
+	assert.equal(f.sent.at(-1), question)
+})
+it("uses the actual sender, leaves a request to another person alone and handles privacy commands", async (t) => {
+	const f = await startTaskRoom(t, { declineTasksFrom: ["17"] })
+	await f.inbound(17, "помоги выбрать", replyTo(80))
+	assert.deepEqual(f.sent, [])
+	assert.deepEqual(f.turns, [])
+	await f.inbound(17, "Юки, помоги выбрать")
+	await f.inbound(18, "Юки, помоги выбрать")
+	assert.deepEqual(f.sent, ["не", question])
+	assert.equal(f.expressions.length, 1)
+	assert.equal(f.turns.length, 1)
+	assert.equal(String(f.turns[0].SenderId), "18")
+	await f.inbound(17, "Юки, не запоминай меня")
+	assert.notEqual(f.sent.at(-1), "не")
+	assert.equal(f.expressions.length, 1)
+})
+it("intercepts an unexpectedly long generated reply before its first bubble and suppresses further chunks", async (t) => {
+	const f = await startTaskRoom(t, { declineBulkTasks: true })
+	await f.inbound(17, "Юки, ты тут про старый том?")
+	assert.equal(f.turns.length, 1)
+	assert.deepEqual(f.sent, ["не"])
+	assert.equal(f.expressions.length, 1)
+})
+
+it("never delivers a web page or a false receipt when a video download returned HTML", async (t) => {
+	const f = await startTaskRoom(t, { declineBulkTasks: true })
+	await f.inbound(17, "Юки скинь третье видео")
+	assert.deepEqual(f.sent, ["там открылась страница, сам файл не получила"])
+	assert.deepEqual(f.quoted, ["101"])
+	assert.deepEqual(f.expressions, [])
+})
+
+it("never addresses an Iris command to the moderator who asked to change line breaks", async (t) => {
+	const f = await startModeratedDiscussion(t, {})
+	const warning = f.rows?.get(72)
+	assert.ok(warning?.out)
+	warning.message = "варн за оскорбление, правило 2"
+	await f.inbound(8, "Причину с новой строки, давай заново", replyTo(72))
+	assert.equal(f.sent.length, 1)
+	assert.match(f.sent[0], /второй варн/u)
+	assert.doesNotMatch(f.sent[0], /^(?:варн|\/warn)/imu)
+	assert.deepEqual(f.turns, [])
+	assert.deepEqual(f.staffActions, [])
+	assert.deepEqual((await f.moderationStore()).history, [])
+})
+
+it("cannot run tools on an indirect personal request and adds only one sticker to a model refusal", async (t) => {
+	const f = await startTaskRoom(t, { declineTasksFrom: ["17"] })
+	await f.inbound(17, "Юки, давай ты сама?")
+	assert.equal(f.turns.length, 1)
+	assert.deepEqual(f.sent, ["не"])
+	assert.deepEqual(f.expressions, [{ kind: "sticker", id: 101 }])
+})
+
+it("describes a page of history as partial even when asked to read absolutely everything", async (t) => {
+	const f = await startTaskRoom(t, { declineBulkTasks: true })
+	await f.inbound(18, "Юки прочитай все сообщения в этом чате")
+	assert.equal(f.turns.length, 1)
+	assert.match(String(f.turns[0].GroupSystemPrompt), /Просмотр одной страницы/u)
 })

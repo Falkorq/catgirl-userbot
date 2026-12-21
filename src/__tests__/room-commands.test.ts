@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { ignoreRoomCommand } from "../room-commands.js"
+import { ignoreRoomCommand, isWarnFormattingRequest } from "../room-commands.js"
 
 const policy = { silentSelfWarn: true, ignoredBotCommands: ["shazam"] }
 const identity = { selfId: "99", selfUsername: "Test_Yuki" }
@@ -82,4 +82,30 @@ it("requires independent per-room opt-ins and never suppresses moderation by com
 	for (const text of ["/ban", "/warn", "/mute", "/history", "/d"]) {
 		assert.ok(!ignore(text, { ...ownReply, policy: { ignoredBotCommands: [text.slice(1)] } }), text)
 	}
+})
+
+it("recognizes edits of a previous warning without treating the editor as a new target", () => {
+	for (const parent of [
+		"варн за оскорбление, правило 2",
+		"варн\nпричина: оскорбление",
+		"варн 1/3",
+	]) {
+		for (const text of [
+			"Причину с новой строки, давай заново",
+			"напиши причину ниже",
+			"поправь формат",
+			"давай заново",
+		])
+			assert.ok(isWarnFormattingRequest(text, parent), text)
+		for (const text of [
+			"варн @other_user",
+			"новый варн ему",
+			"/warn причина с новой строки",
+			"давай еще один варн",
+			"почему варн?",
+		])
+			assert.equal(isWarnFormattingRequest(text, parent), false, text)
+	}
+	for (const parent of [undefined, "варны в чате", "я прочитала", "какую причину указать?"])
+		assert.equal(isWarnFormattingRequest("поправь формат", parent), false)
 })

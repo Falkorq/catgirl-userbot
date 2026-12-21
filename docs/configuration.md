@@ -44,6 +44,19 @@ Merge these keys under `channels.telegram-userbot`. The sample lets one person a
 | `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. |
 | `always` | Consider every admitted message. The agent can still choose silence. | Рассматривать все разрешённые сообщения. Юки всё ещё может промолчать. |
 
+## Task refusals
+
+The two settings are independent. Both default to off under `channels.telegram-userbot`.
+
+| Setting | English | Русский |
+|---|---|---|
+| `declineTasksFrom` | Use an array of quoted numeric Telegram user IDs. Yuki can still chat with these senders. An ordinary conversation with them cannot invoke tools. | Укажи числовые ID строками в массиве. Юки продолжит разговаривать с этими людьми. В обычной беседе их поручения не запускают инструменты. |
+| `groups.<id>.declineBulkTasks` | Set to `true` for one exact group. Yuki declines recognized floods, oversized assignments and follow-ups to long answers. | Включи для конкретной группы. Просьбы заспамить чат, прислать огромный текст или продолжить длинный пересказ получат короткий отказ. |
+
+A request addressed to Yuki gets one «не» and a reviewed sticker as a reply to the source message. The channel waits for a text receipt and checks permissions again before sending the sticker. If Telegram cannot confirm delivery, the channel skips a retry. Within 30 seconds it can send one refusal per person and up to two per room and topic. The cooldown lives in memory and resets on restart.
+
+В обычном разговоре Юки отвечает сама. Решение о поручении опирается на автора сообщения, текст и ответ в той же ветке. Имя в цитате не меняет права. В группе с включённым правилом для длинных заданий есть запасная проверка ответа перед разбивкой. Для участников без командного доступа она срабатывает на 500 словах или после 3 500 знаков. У коротких вопросов, запросов на забывание и действующих команд модерации свои обработчики.
+
 ## Channel posts
 
 Set `groupOperations` under `channels.telegram-userbot` to let trusted people make requests from a group. This also enables profile changes, media delivery and scheduled messages. The sender needs an explicit numeric command grant, admission to DMs and access to that group. A wildcard or role label alone grants no account access.
@@ -122,6 +135,10 @@ For a 3×3 contact sheet, install FFmpeg with `ffprobe` on the gateway host. On 
 For a follow-up, reply directly to the video or to Yuki’s answer. A short-lived receipt lets the original requester return to that clip in the same thread for ten minutes. The plugin checks the source message and document ID again. Short questions without a question mark also work. A follow-up can go through Yuki’s reply to the same person’s original question about the video.
 
 Для уточнения ответь на само видео или на реплику Юки. Даже если Юки ответила без цитаты, автор запроса может вернуться к ролику в той же ветке в течение десяти минут. Плагин повторно сверяет сообщение и ID видео. Можно спросить «юки кто это» без вопросительного знака, а потом уточнить вопрос реплаем на ответ Юки.
+
+A downloaded web page cannot stand in for a video, even if the server advertises MP4. Outgoing clips pass a container header check. This does not guarantee every frame decodes.
+
+При отправке Юки проверяет заголовок видеофайла. Если сайт вместо ролика вернул страницу входа или ошибку в HTML, она не попадёт в чат под видом видео.
 
 ## Delivery diagnostics
 

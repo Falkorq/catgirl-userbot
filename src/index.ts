@@ -141,6 +141,7 @@ import { decideGuesses } from "./crocodile-game.js"
 import { announcesGame, gameBot, LiveCrocodile } from "./crocodile-live.js"
 import { resolveSessionString } from "./crypto.js"
 import { resolveGroupTurnGate } from "./decision.js"
+import { createDeclineReplies } from "./decline-reply.js"
 import {
 	conversationFrame,
 	createExchangeFocus,
@@ -292,6 +293,7 @@ import {
 	consumeNonverbalAction,
 	rememberNonverbalAction,
 } from "./nonverbal.js"
+import { assertOutboundMedia, InvalidMediaContent, requestsVideoFile } from "./outbound-media.js"
 import {
 	cacheMessagePeer,
 	isGroupPeer,
@@ -329,7 +331,7 @@ import {
 } from "./reply-offers.js"
 import { createReplyInterrupts, createReplyPacer } from "./reply-pacing.js"
 import { guardResearchTool, researchHint } from "./research-helper.js"
-import { ignoreRoomCommand } from "./room-commands.js"
+import { ignoreRoomCommand, isWarnFormattingRequest } from "./room-commands.js"
 import { guardRoomPrivacy, userbotRoom } from "./room-privacy.js"
 import { isRoomActionAllowed, roomToolHelp } from "./room-tools.js"
 import {
@@ -385,6 +387,7 @@ import {
 	parseNumericId,
 	parseTelegramTarget,
 } from "./targets.js"
+import { declinesTask, excessiveAnswer, taskPolicy, taskText } from "./task-policy.js"
 import { createCorrectionLinks, createTurnFreshness, repeatedAside } from "./turn-freshness.js"
 import {
 	breakTextBatch,
@@ -1306,7 +1309,9 @@ async function loadOutboundMedia(params: {
 		result.fileName || resolveFileNameFromUrl(params.mediaUrl),
 		result.contentType,
 	)
-	return { buffer: result.buffer, contentType: result.contentType, fileName }
+	const file = { buffer: result.buffer, contentType: result.contentType, fileName }
+	assertOutboundMedia(file, params.mediaUrl, moderationTurn.getStore()?.requestedVideo)
+	return file
 }
 
 async function sendTelegramText(ctx: {
@@ -2167,6 +2172,10 @@ async function fetchHistory(
 	})
 }
 
+function historyScope(count: number, truncated: boolean) {
+	return `Получено ${count} сообщений на одной странице. ${truncated ? "Начало выдачи обрезано. " : ""}Полнота истории не подтверждена.`
+}
+
 function truncateHistory(text: string): string {
 	if (text.length <= 12_000) return text
 	return `${text.slice(text.length - 12_000)}\n\n... older messages truncated`
@@ -2201,6 +2210,7 @@ async function handleReadAction(
 				: `No readable messages in ${target.chatId}.`
 	} else {
 		text = truncateHistory(text)
+		if (!exactMessageId) text = `${historyScope(result.count, result.text.length > 12000)}\n${text}`
 	}
 
 	return {
@@ -5205,6 +5215,7 @@ export const createGatewayAdapter = (
 			const replyWindow = new WeakMap<Api.Message, AbortSignal>()
 			const offers = createReplyOffers()
 			const postTurn = createPostTurns()
+			const declineReply = createDeclineReplies()
 			const publications = createPublicationDialogue()
 			const postReferences = createPostReferences()
 			const videoReceipts = createVideoReceipts()
@@ -5896,6 +5907,28 @@ export const createGatewayAdapter = (
 					const toSelf =
 						replyContext?.out === true ||
 						Boolean(state.self?.id && replyContext?.senderId === state.self.id)
+					if (
+						social &&
+						moderation &&
+						toSelf &&
+						hasReply &&
+						!latest.viaBotId &&
+						!quoted.replyTo?.quoteText &&
+						!replyContext?.source?.fwdFrom &&
+						isWarnFormattingRequest(text, replyContext?.text)
+					) {
+						actionStarted = true
+						await sendText({
+							cfg: ctx.cfg,
+							accountId,
+							to: formatTelegramTarget(chatId, "group"),
+							threadId,
+							replyToId: String(latest.id),
+							signal: combinedSignal,
+							text: "так можно случайно выдать второй варн, повторять не буду",
+						})
+						return
+					}
 					const term =
 						role &&
 						moderation &&
@@ -6085,6 +6118,104 @@ export const createGatewayAdapter = (
 						isMentioned: isMentioned || !isGroup,
 					}
 					const directed = !isGroup || isMentioned || toSelf
+					const policy = taskPolicy(config, chatId, senderId)
+					const personalChat =
+						route.agentId === "userbot" && policy.personal && !staffRequest && !review
+					const checkTasks =
+						route.agentId === "userbot" &&
+						!commandTurn &&
+						!staffRequest &&
+						!review &&
+						!forwarded &&
+						!latest.viaBotId &&
+						(policy.personal || policy.bulk)
+					let refused = false
+					const refuse = async () => {
+						refused = true
+						if (!options.live || !directed || combinedSignal.aborted) return
+						actionStarted = true
+						const before = performance.now()
+						const result = await declineReply({
+							client,
+							accountId,
+							chatId,
+							senderId,
+							threadId,
+							messageId: latest.id,
+							signal: combinedSignal,
+							current: () => {
+								if (
+									client.connected === false ||
+									interruptReply.withdrawn(topicKey(chatId, threadId), senderId, latest.id)
+								)
+									return false
+								const live = resolveTelegramUserbotAccount(
+									runtime.config.current() as OpenClawConfig,
+									accountId,
+								)
+								const rule = taskPolicy(live.config, chatId, senderId)
+								return (
+									live.enabled &&
+									live.configured &&
+									live.accountId === accountId &&
+									((policy.personal && rule.personal) || (policy.bulk && rule.bulk)) &&
+									(isGroup
+										? isGroupChatAllowed(live.config, chatId) &&
+											isGroupSenderAllowed(live.config, chatId, senderId)
+										: isDmAllowed(live.config, senderId))
+								)
+							},
+							sendText: async (word) =>
+								(
+									await sendText({
+										cfg: ctx.cfg,
+										accountId,
+										to: formatTelegramTarget(chatId, isGroup ? "group" : "direct"),
+										text: word,
+										threadId,
+										replyToId: String(latest.id),
+										signal: combinedSignal,
+									})
+								).messageId,
+						})
+						if (!result) return
+						if (result.stickerId)
+							state.expressions.remember(chatId, "sticker", "deadpan", result.stickerId)
+						state.metrics?.expression(
+							result.stickerId ? "sticker" : result.unknown ? "unknown" : "unavailable",
+							chatId,
+							"decline",
+						)
+						state.metrics?.observe({
+							addressed: true,
+							queueMs: before - (arrival.get(anchor) ?? before),
+							generationMs: 0,
+							deliveryMs: performance.now() - before,
+							outcome: "text",
+							failed: false,
+							question: false,
+							continued: false,
+							text: "не",
+						})
+					}
+					if (
+						checkTasks &&
+						!socialMemoryCommand(text) &&
+						!initiativeCommand(text) &&
+						declinesTask(policy, taskText(messages), toSelf ? replyContext?.text : undefined)
+					) {
+						await refuse()
+						return
+					}
+					if (
+						isGroup &&
+						hasReply &&
+						!directed &&
+						replyContext?.senderId &&
+						replyContext.senderId !== senderId &&
+						/^(?:(?:ну|и|а) +)*(?:как|ну как) (?:те|тебе|вам) (?:юки|yuki)[?!. )]*$/iu.test(text)
+					)
+						return
 					const notesContinuation =
 						!hasReply && dialoguePrivacy.isFollowup({ accountId, chatId, threadId, senderId })
 					const privacyIntent =
@@ -7084,6 +7215,7 @@ export const createGatewayAdapter = (
 									: "в этой группе проверка профилей мне недоступна"
 								: personalAnswer
 					const canOperate = !!(
+						!personalChat &&
 						isGroup &&
 						social &&
 						messages.length <= 10 &&
@@ -7165,6 +7297,13 @@ export const createGatewayAdapter = (
 								: undefined,
 							chatOnly
 								? "Здесь доступна только личная переписка. Отвечай в этом диалоге. Не предлагай и не обещай действия с аккаунтом, отправку в другие чаты или выполнение команд."
+								: undefined,
+							personalChat
+								? "С этим собеседником просто общайся. Если это скрытое поручение, верни только <decline_task>. Для обычного разговора ответь как всегда."
+								: undefined,
+							conversational &&
+							/(?:истори[ию]|все (?:сообщени|коммент)|прочита[йла]|переписк)/iu.test(text)
+								? "Уточняй объём по фактической выдаче. Если виден только фрагмент истории, можно сказать «глянула последние сообщения». Указывай число только из результата. Просмотр одной страницы не подтверждает, что прочитано всё."
 								: undefined,
 							moderationNote,
 							moderation &&
@@ -7445,6 +7584,7 @@ export const createGatewayAdapter = (
 
 					let dispatchFailed = false
 					let deliveredMedia = false
+					let invalidMedia = false
 					const deliveredText: string[] = []
 					let lastReceipt: string | undefined
 					const directTopic = topicKey(chatId, threadId)
@@ -7593,7 +7733,7 @@ export const createGatewayAdapter = (
 													await params.deliver(payload)
 												} finally {
 													if (raw && !isSilenceReply(raw) && route.agentId === "userbot") {
-														const sent = deliveredText.length > before
+														const sent = !invalidMedia && deliveredText.length > before
 														const miss = sent
 															? partSkipped
 																? "partial"
@@ -7635,9 +7775,10 @@ export const createGatewayAdapter = (
 								accountId,
 								commentReplyId,
 								senderId,
-								chatOnly: chatOnly || !!post,
+								chatOnly: chatOnly || !!post || personalChat,
 								disabled:
 									!!post ||
+									personalChat ||
 									discussion ||
 									!options.live ||
 									forwarded ||
@@ -7646,6 +7787,7 @@ export const createGatewayAdapter = (
 									!!accepted,
 								acknowledgment: !!accepted || isAcceptance(text),
 								groupOperation,
+								requestedVideo: conversational && !post && requestsVideoFile(text),
 								stickerIntent:
 									conversational && !post
 										? stickerIntent(
@@ -7669,8 +7811,29 @@ export const createGatewayAdapter = (
 									deliver: async (payload) => {
 										throwIfAborted(combinedSignal)
 										if (withdrawn() || outdated()) return
+										if (invalidMedia) return
 										if (isGroup && route.agentId === "userbot" && isCommandOwnerHint(payload.text))
 											return
+										if (refused) return
+										if (
+											personalChat &&
+											(payload.mediaUrl ||
+												payload.mediaUrls?.length ||
+												/^<decline_task>$/iu.test(payload.text?.trim() ?? ""))
+										) {
+											if (!deliveredText.length && !deliveredMedia) await refuse()
+											return
+										}
+										if (
+											checkTasks &&
+											policy.bulk &&
+											!commandAuthorized &&
+											excessiveAnswer(payload.text, deliveredText)
+										) {
+											if (!deliveredMedia && !deliveredText.length) await refuse()
+											else refused = true
+											return
+										}
 										const sendingAt = performance.now()
 										try {
 											const mediaUrls = payload.mediaUrls?.length
@@ -7895,6 +8058,26 @@ export const createGatewayAdapter = (
 													}
 												}
 											}
+										} catch (error) {
+											if (!(error instanceof InvalidMediaContent) || !conversational || !directed)
+												throw error
+											invalidMedia = true
+											if (deliveredMedia || deliveredText.length || withdrawn() || outdated())
+												return
+											const notice =
+												error.kind === "page"
+													? "там открылась страница, сам файл не получила"
+													: "не получилось проверить, что это видео"
+											const receipt = await sendText({
+												cfg: ctx.cfg,
+												accountId,
+												to: target,
+												text: notice,
+												threadId,
+												replyToId: String(latest.id),
+												signal: combinedSignal,
+											})
+											if (receipt.messageId !== "noop") deliveredText.push(notice)
 										} finally {
 											if (pendingDM && activeDM.get(directTopic) === pendingDM)
 												activeDM.delete(directTopic)
@@ -7923,6 +8106,7 @@ export const createGatewayAdapter = (
 						if (discussion) state.readOnlyModeration.delete(banKey)
 					}
 
+					if (refused) return
 					if (
 						groupOperation?.receipt &&
 						!deliveredText.length &&

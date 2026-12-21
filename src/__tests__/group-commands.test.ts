@@ -83,11 +83,22 @@ describe("owner-only OpenClaw command guard", () => {
 	it("recognizes the permission hint before Telegram formatting without matching everyday refusals", () => {
 		for (const text of [
 			"You are not authorized to use this owner-only command.",
+			"🦞 OpenClaw 2026.12.10 (example)",
+			"🧵 Session: agent:userbot:telegram-userbot:group:-42",
+			"🔑 Auth: oauth (test)",
+			"⚙️ Execution: direct",
 			"ask the operator to set commands.ownerAllowFrom to your channel user id",
 			"in a terminal to make this sender a command owner.",
 		])
 			assert.ok(isCommandOwnerHint(text), text)
-		for (const text of [undefined, "", "не могу, этот участник под защитой", "что делает /config?"])
+		for (const text of [
+			undefined,
+			"",
+			"не могу, этот участник под защитой",
+			"что делает /config?",
+			"проект OpenClaw 2026.12.10",
+			"а ты ИИ?",
+		])
 			assert.ok(!isCommandOwnerHint(text))
 	})
 })

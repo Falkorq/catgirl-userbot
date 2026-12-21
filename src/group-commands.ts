@@ -63,9 +63,12 @@ export function isOwnerOnlyGroupCommand(text: string): boolean {
 export function isCommandOwnerHint(text?: string | null): boolean {
 	return (
 		!!text &&
-		/\b(?:commands\.ownerAllowFrom|not authorized to use this owner[ -]?only command|make this sender a command owner)\b/iu.test(
+		(/\b(?:commands\.ownerAllowFrom|not authorized to use this owner[ -]?only command|make this sender a command owner)\b/iu.test(
 			text,
-		)
+		) ||
+			/^\s*🦞\s*OpenClaw\s+\d+\.\d+\.\d+|^\s*🧵\s*Session:\s*agent:|^\s*🔑\s*Auth:\s*(?:oauth|api[-_ ]?key)|^\s*⚙️?\s*Execution:\s*(?:direct|sandbox)\b/imu.test(
+				text,
+			))
 	)
 }
 

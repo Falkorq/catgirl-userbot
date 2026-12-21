@@ -68,6 +68,8 @@ export interface GroupConfig {
 	warnOnClarificationBy?: "moderator"
 	silentSelfWarn?: boolean
 	ignoredBotCommands?: string[]
+	/** Decline floods and oversized assignments in this exact group. */
+	declineBulkTasks?: boolean
 	/** Exact Telegram user ID of the Crocodile game bot, only for live rounds. */
 	crocodileBotId?: string
 	allowCrocodileLeader?: boolean
@@ -103,6 +105,8 @@ export interface PluginConfig {
 	allowFromConfigured: boolean
 	/** Chat/sender denylist. "*" denies everything. */
 	denyFrom: string[]
+	/** Exact Telegram user IDs. Conversation and privacy controls remain available. */
+	declineTasksFrom?: string[]
 	dmPolicy: DmPolicy
 	groupPolicy: GroupPolicy
 	/** Group sender allowlist. When omitted, allowFrom is used as fallback. */
@@ -337,6 +341,18 @@ export function resolveConfig(raw: Record<string, any>): PluginConfig {
 		allowFrom,
 		allowFromConfigured: configuredAllowFrom !== undefined,
 		denyFrom: normalizeList(raw.denyFrom, []),
+		declineTasksFrom: Array.isArray(raw.declineTasksFrom)
+			? [
+					...new Set<string>(
+						raw.declineTasksFrom.filter(
+							(id: unknown): id is string =>
+								typeof id === "string" &&
+								/^[1-9]\d*$/u.test(id) &&
+								Number.isSafeInteger(Number(id)),
+						),
+					),
+				]
+			: [],
 		dmPolicy,
 		groupPolicy,
 		groupAllowFrom,

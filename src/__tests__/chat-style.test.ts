@@ -383,3 +383,19 @@ it("does not turn filler words from corrections into a discussion topic", () => 
 	state.chats["8"].topic = "просто"
 	assert.doesNotMatch(formatStateSummary({ state, chatId: "8", now }) ?? "", /просто/)
 })
+
+it("uses the same contextual guidance across conversations, with no interpolation of banter", () => {
+	const ordinary = chatStylePrompt("уже всё смонтировали", false)
+	assert.doesNotMatch(ordinary, /гипербол/u)
+	for (const line of [
+		"с этим монтажом я себя убью ахах",
+		"я щас убью себя",
+		"я думаю про суїцид",
+		"мне плохо я думаю над суцидиом сегодня вечером в 19 31",
+	]) {
+		const hint = chatStylePrompt(line, false)
+		assert.match(hint, /гипербол/u)
+		assert.match(hint, /просьбе о помощи/u)
+		assert.ok(!hint.includes(line))
+	}
+})

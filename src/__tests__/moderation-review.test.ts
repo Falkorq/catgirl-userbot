@@ -1,7 +1,11 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { isExplicitSpamPitch, shouldReviewForModeration } from "../moderation-review.js"
+import {
+	isExplicitSpamPitch,
+	isStandaloneSevereAbuse,
+	shouldReviewForModeration,
+} from "../moderation-review.js"
 
 describe("high-confidence solicitations", () => {
 	const eveningShift =
@@ -160,6 +164,7 @@ describe("conservative moderation review in a quiet group", () => {
 	it("reviews high-confidence standalone abuse without requiring an explicit addressee", () => {
 		for (const text of ["пошёл нахуй", "иди убейся", "ебанашка", "тупая", "ИДИОТИЯ"]) {
 			assert.equal(shouldReviewForModeration(text), true, text)
+			assert.equal(isStandaloneSevereAbuse(text), true, text)
 		}
 		for (const text of ["мразь", "дура", "мама твоя", "ты дура?"]) {
 			assert.equal(shouldReviewForModeration(text), false, text)

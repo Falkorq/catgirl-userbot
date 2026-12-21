@@ -278,7 +278,7 @@ import {
 	resolveModerationScope,
 	updateModerationStore,
 } from "./moderation.js"
-import { shouldReviewForModeration } from "./moderation-review.js"
+import { isStandaloneSevereAbuse, shouldReviewForModeration } from "./moderation-review.js"
 import {
 	assertModerationTurn,
 	commentReplyFor,
@@ -5845,6 +5845,42 @@ export const createGatewayAdapter = (
 						isGroup && route.agentId === "userbot" && isGroupModerationEnabled(config, chatId)
 					const staffRequest = options.groupIntent?.staffRequest === true
 					const review = options.groupIntent?.review === true
+					const directSevereReview = review && isStandaloneSevereAbuse(text)
+					if (directSevereReview) {
+						actionStarted = true
+						try {
+							const outcome = await applyWarnUser({
+								cfg: ctx.cfg,
+								client,
+								chatId,
+								userId: senderId,
+								actorId: "yuki",
+								reason: "оскорбление",
+							})
+							const response = outcome.restrictError ? "нужен варн от админа" : "варн"
+							await sendText({
+								cfg: ctx.cfg,
+								accountId,
+								to: formatTelegramTarget(chatId, "group"),
+								text: response,
+								replyToId: String(latest.id),
+								threadId,
+								signal: combinedSignal,
+							})
+						} catch {
+							if (!combinedSignal.aborted)
+								await sendText({
+									cfg: ctx.cfg,
+									accountId,
+									to: formatTelegramTarget(chatId, "group"),
+									text: "нужен варн от админа",
+									replyToId: String(latest.id),
+									threadId,
+									signal: combinedSignal,
+								}).catch(() => {})
+						}
+						return
+					}
 					if (spam?.senderId === senderId && moderation && social && !commandAuthorized) {
 						// A second copy may already be queued while the first ban runs.
 						// Check Telegram, never ask the model to ban the same person again.

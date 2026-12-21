@@ -7154,6 +7154,7 @@ export const createGatewayAdapter = (
 								? focusGuidance({
 										forwarded,
 										otherReply: foreignConversation,
+										directed,
 										unknownReply: hasReply && !parent,
 										text,
 										screenshot: attachments.some((a) => a.type === "photo"),

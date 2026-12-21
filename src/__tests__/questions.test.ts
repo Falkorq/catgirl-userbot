@@ -93,6 +93,7 @@ describe("chat questions", () => {
 			"что ты имела в виду",
 			"всм",
 			"какое время именно",
+			"а какое время",
 		]) {
 			assert.ok(isClarification(text), text)
 			assert.ok(isQuestion(text), text)

@@ -134,3 +134,19 @@ it("retains five context lines across fast dispatches without expanding the size
 	assert.equal(h.split("\n").length, 5)
 	assert.ok(h.length <= 1600)
 })
+
+it("distinguishes a side conversation from someone asking Yuki about another person's comment", () => {
+	const input = {
+		forwarded: false,
+		otherReply: true,
+		unknownReply: false,
+		text: "вопрос адресован собеседнику",
+		screenshot: false,
+		previous: false,
+	}
+	assert.match(focusGuidance(input), /дай им договорить/u)
+	const directed = focusGuidance({ ...input, directed: true })
+	assert.doesNotMatch(directed, /дай им договорить/u)
+	assert.match(directed, /обращается к тебе/u)
+	assert.doesNotMatch(directed, /вопрос адресован собеседнику/u)
+})

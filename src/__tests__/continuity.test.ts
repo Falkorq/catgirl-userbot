@@ -83,6 +83,8 @@ describe("conversational continuity", () => {
 		const hint = store.inspect(clarify)
 		assert.equal(hint.kind, "followup")
 		assert.match(hint.prompt ?? "", /уточняет твою последнюю реплику/)
+		assert.match(hint.prompt ?? "", /когда он проснулся/u)
+		assert.doesNotMatch(hint.prompt ?? "", /23/u)
 		for (const extra of [
 			{ isReply: true },
 			{ senderId: "other" },
@@ -99,6 +101,30 @@ describe("conversational continuity", () => {
 		assert.equal(store.inspect(turn("соседи шумят", 4)).kind, "none")
 	})
 
+	it("anchors only the waking speaker's immediate interval, never a trip or a different person's sleep", async (t) => {
+		const { store } = await fixture(t)
+		for (const [text, replyText, active] of [
+			["я легла днём а в девять вечера проснулась", "что ты делала всё это время", true],
+			["ну я только что проснулся", "а чем занимался", true],
+			["встал в 11 вечера", "и что ты делал всё это время", true],
+			["мне в шесть на поезд", "что будешь делать до отправления?", false],
+			["я проснулся в девять", "а что делал до сна?", false],
+			["я проснулся", "чем занимался вчера?", false],
+			["я не проснулся вовремя", "и что делал?", false],
+			["мой кот проснулся в 6", "чем ты занимался?", false],
+			["друг проснулся и разбудил меня", "а что ты делала?", false],
+			["с обеда до семи ехала домой", "ты одна ехала?", false],
+		] as const) {
+			store.record(turn(text, 0, { isMentioned: true }), { participated: true, replyText })
+			const prompt = store.inspect(turn("какое время", 1)).prompt ?? ""
+			assert.equal(prompt.includes("когда он проснулся"), active, text)
+			assert.doesNotMatch(
+				store.inspect(turn("сколько сейчас времени", 1)).prompt ?? "",
+				/когда он проснулся/u,
+			)
+			store.forget(turn(text))
+		}
+	})
 	it("only opens a question from the last delivered line and does not infer a hobby plan from a question", async (t) => {
 		const { store } = await fixture(t)
 		const start = turn("юки как дела", 0, { isMentioned: true })

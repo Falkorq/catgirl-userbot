@@ -119,7 +119,34 @@ type Contact = {
 	visits: number
 	plan?: { topic: HobbyTopic; at: number }
 }
-type Exchange = { at: number; question: boolean; clarified?: boolean; topic?: HobbyTopic }
+type Exchange = {
+	at: number
+	question: boolean
+	clarified?: boolean
+	topic?: HobbyTopic
+	afterWaking?: boolean
+}
+
+// A relative interval is only useful for a clarification of the immediately
+// preceding exchange. Store one boolean in RAM, never the wake time or text.
+function afterWaking(input: string, answer: string) {
+	const event = norm(input),
+		reply = norm(answer)
+	const awake = /(?:^|[\s,])(?:проснул(?:ся|ась)|встал[а]? (?:в )?\d|меня разбудил[аи]?)(?!\p{L})/u
+	const someoneElse =
+		/(?:^|[\s,])(?:не|он|она|ты|кот|щенок|сын|дочка|муж|друг|подруга|брат|сестра|ребенок) (?:только |уже |в \d{1,2} )?(?:встал|проснул)/u
+	const firstPerson =
+		/(?:^|[\s,])(?:я|меня)(?=\s|,)|^(?:(?:а|вот|так|ну|да|уже|только|что|щас|сейчас|тут|наконец)[ ,]+){0,4}(?:проснул|встал)/u
+	return (
+		awake.test(event) &&
+		firstPerson.test(event) &&
+		!someoneElse.test(event) &&
+		/(?:что (?:ты )?делал[а]?|чем (?:ты )?занимал(?:ся|ась)|чем (?:ты )?занят[а]?)(?!\p{L})/u.test(
+			reply,
+		) &&
+		!/(?<!\p{L})(?:до |перед |пока |во сне|вчера|завтра|во время сна)/u.test(reply)
+	)
+}
 type Options = {
 	workspaceDir: string
 	accountId: string
@@ -282,7 +309,11 @@ export async function openContinuity(options: Options): Promise<ContinuityStore>
 				kind: "followup",
 				isContinuation: true,
 				prompt: clarification
-					? "Собеседник, похоже, уточняет твою последнюю реплику. Проверь, что ты имела в виду, и коротко поясни. Если речь о промежутке времени, назови его, не текущее время."
+					? "Собеседник уточняет твою последнюю реплику. Коротко поясни свою мысль. Если речь о промежутке времени, укажи событие, с которого ты вела отсчёт. Назови только то, что ясно из разговора. Текущее время уместно, если просят назвать время на часах." +
+						(recent.afterWaking &&
+						/врем|период|момент|когда|скольки|всм|в смысле/iu.test(input.text)
+							? " Речь шла о занятиях человека с момента, когда он проснулся. Можно коротко назвать этот момент."
+							: "")
 					: recent.clarified
 						? "Вы только что уточнили твой вопрос. Если собеседник теперь на него отвечает, подхвати ответ."
 						: recent.question
@@ -386,6 +417,7 @@ export async function openContinuity(options: Options): Promise<ContinuityStore>
 			active.set(person, {
 				at: clarified ? previous.at : at,
 				question: question || !!clarified,
+				afterWaking: question && afterWaking(input.text, outcome.replyText),
 				clarified,
 				topic: topic ?? hobbyTopic(outcome.replyText) ?? (clarified ? previous.topic : undefined),
 			})

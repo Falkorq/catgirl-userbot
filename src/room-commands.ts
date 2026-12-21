@@ -20,6 +20,7 @@ type RoomCommand = {
 /** Routing only. A false result still goes through all normal command and permission checks. */
 export function ignoreRoomCommand(input: RoomCommand): boolean {
 	const { text, policy, selfId, selfUsername, replySenderId, replyMessageId, replyOut } = input
+`tconst defaultIgnored = new Set(["status", "audio"])
 	const defaultIgnored = new Set(["status", "audio"])
 	if (!policy) return false
 	const token = /^\/([a-z0-9_]{1,32})(?:@([a-z0-9_]+))?(?=\s|$)/iu.exec(text.trimStart())

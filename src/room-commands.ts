@@ -20,6 +20,7 @@ type RoomCommand = {
 /** Routing only. A false result still goes through all normal command and permission checks. */
 export function ignoreRoomCommand(input: RoomCommand): boolean {
 	const { text, policy, selfId, selfUsername, replySenderId, replyMessageId, replyOut } = input
+	const defaultIgnored = new Set(["status", "audio"])
 	if (!policy) return false
 	const token = /^\/([a-z0-9_]{1,32})(?:@([a-z0-9_]+))?(?=\s|$)/iu.exec(text.trimStart())
 	if (!token) return false
@@ -30,8 +31,9 @@ export function ignoreRoomCommand(input: RoomCommand): boolean {
 		return (
 			!token[2] &&
 			!getModerationCommandName(text) &&
-			Array.isArray(policy.ignoredBotCommands) &&
-			policy.ignoredBotCommands.some((c) => typeof c === "string" && c.toLowerCase() === name)
+			(defaultIgnored.has(name) ||
+				(Array.isArray(policy.ignoredBotCommands) &&
+					policy.ignoredBotCommands.some((c) => typeof c === "string" && c.toLowerCase() === name)))
 		)
 	}
 	if (policy.silentSelfWarn !== true || isCommandForAnotherAccount(text, selfUsername)) return false

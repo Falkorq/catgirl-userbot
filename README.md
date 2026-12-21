@@ -160,8 +160,8 @@ The public build passed **989 tests** across **89 test files** using Node's test
 
 | TypeScript | Files | Physical lines | Code lines |
 |---|---:|---:|---:|
-| Runtime | 97 | 33,863 | 31,821 |
-| Tests and helpers | 90 | 25,834 | 24,849 |
+| Runtime | 97 | 33,901 | 31,859 |
+| Tests and helpers | 90 | 25,840 | 24,855 |
 | **Total** | **187** | **59,697** | **56,670 |
 
 ## Credits

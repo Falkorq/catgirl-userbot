@@ -65,11 +65,12 @@ it("keeps a configured third-party command out of chat without swallowing explic
 		"/shazam2",
 		"/shazam!",
 		"как работает /shazam",
-		"/status",
 		"/help",
 	])
 		assert.ok(!ignore(text), text)
 	assert.ok(ignore("/shazam track", { policy: { ignoredBotCommands: ["SHAZAM"] } }))
+	assert.ok(ignore("/status", { policy: { ignoredBotCommands: [] } }))
+	assert.ok(ignore("/audio https://youtu.be/x", { policy: { ignoredBotCommands: [] } }))
 })
 
 it("requires independent per-room opt-ins and never suppresses moderation by command list", () => {

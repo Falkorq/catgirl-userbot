@@ -248,3 +248,62 @@ it("continues a clip discussion through an unquoted delivered bubble without sea
 	time += 600000
 	assert.equal(await follow(), undefined)
 })
+
+it("answers a short question about the clip and follows the original speaker through both intervening replies", () => {
+	const clip = message(7, { media: media(), senderId: bigInt(91) })
+	const ask = message(8, { replyTo: { replyToMsgId: 7 }, message: "юки это кто" })
+	const answer = message(9, { replyTo: { replyToMsgId: 8 }, senderId: bigInt(99), out: true })
+	const follow = message(10, { replyTo: { replyToMsgId: 9 } })
+	const opts = {
+		messages: [follow],
+		parent: answer,
+		ancestor: ask,
+		original: clip,
+		addressed: true,
+		toSelf: true,
+		text: "нет, посмотри видео",
+		allowed: (id: string) => id === "91",
+	}
+	for (const text of [
+		"юки это кто",
+		"Юки, кто это",
+		"а это что",
+		"кто слева на экране",
+		"что тут происходит",
+	]) {
+		assert.equal(
+			quotedVideo({
+				...opts,
+				parent: clip,
+				messages: [ask],
+				ancestor: undefined,
+				original: undefined,
+				text,
+				toSelf: false,
+			}),
+			clip,
+		)
+	}
+	assert.equal(quotedVideo(opts), clip)
+	for (const change of [
+		{ toSelf: false },
+		{ messages: [message(10, { senderId: bigInt(8), replyTo: { replyToMsgId: 9 } })] },
+		{ ancestor: message(8, { fwdFrom: {}, replyTo: { replyToMsgId: 7 } }) },
+		{ original: message(6, { media: media(), senderId: bigInt(91) }) },
+		{ original: message(7, { media: media(), senderId: bigInt(91), viaBotId: bigInt(9) }) },
+		{ original: message(7, { media: media(), senderId: bigInt(91), noforwards: true }) },
+		{
+			parent: message(9, {
+				replyTo: { replyToMsgId: 8 },
+				senderId: bigInt(99),
+				out: true,
+				noforwards: true,
+			}),
+		},
+		{ messages: [message(10, { replyTo: { replyToMsgId: 9, quoteText: "отрывок" } })] },
+		{ original: message(7, { media: media(), senderId: bigInt(91), chatId: "-52" }) },
+		{ text: "не смотри видео" },
+		{ allowed: () => false },
+	])
+		assert.equal(quotedVideo({ ...opts, ...change }), undefined)
+})

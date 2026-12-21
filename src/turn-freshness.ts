@@ -1,8 +1,18 @@
+import { briefFeedback } from "./conversation-tone.js"
 import { isQuestion } from "./questions.js"
 
-type Arrival = { id: number; sender: string; at: number; passive: boolean; substantive: boolean }
+type Arrival = {
+	id: number
+	sender: string
+	at: number
+	passive: boolean
+	substantive: boolean
+	parentId?: number
+	elaborates: boolean
+}
 export type TurnCheck = {
 	topic: string
+	parentId?: number
 	sender: string
 	id: number
 	at: number
@@ -67,6 +77,7 @@ export function createTurnFreshness(now = () => performance.now()) {
 		text: string,
 		passive: boolean,
 		at = now(),
+		parentId?: number,
 	) {
 		const items = topics.get(topic) ?? []
 		if (items.some((i) => i.id === id)) return
@@ -75,6 +86,13 @@ export function createTurnFreshness(now = () => performance.now()) {
 			sender,
 			at,
 			passive,
+			parentId,
+			elaborates:
+				!passive &&
+				!!parentId &&
+				!briefFeedback(text) &&
+				!transient.test(text.trim()) &&
+				(isQuestion(text) || intent.test(text) || text.trim().split(/\s+/u).length >= 4),
 			substantive: !passive && !!text.trim() && !transient.test(text.trim()),
 		})
 		topics.delete(topic)
@@ -90,6 +108,20 @@ export function createTurnFreshness(now = () => performance.now()) {
 		const text = turn.text.trim()
 		const same = later.find((i) => i.sender === turn.sender && i.substantive)
 		if (continuation.test(text) && same && same.at - turn.at < 12_000) return "clarified"
+		if (
+			turn.parentId &&
+			turn.directed &&
+			briefFeedback(text) &&
+			later.some(
+				(i) =>
+					i.sender === turn.sender &&
+					i.elaborates &&
+					(i.parentId === turn.parentId || i.parentId === turn.id) &&
+					i.at >= turn.at &&
+					i.at - turn.at < 180_000,
+			)
+		)
+			return "clarified"
 		const ping = transient.test(text)
 		if (ping && (same || age >= 30_000)) return "old-ping"
 		if (isQuestion(text) || intent.test(text)) return

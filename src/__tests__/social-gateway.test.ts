@@ -109,6 +109,7 @@ async function start(
 ) {
 	const cleanSpamAfterBan = Boolean(spamScenario)
 	let inBanList = spamScenario === true
+	let banUntil = 0
 	let staleOnce = typeof spamScenario === "object" && spamScenario.staleOnce
 	const staffActions: string[] = []
 	const profileCalls: string[] = []
@@ -378,7 +379,8 @@ async function start(
 				}
 			}
 			if (cleanSpamAfterBan && rpc instanceof Api.channels.EditBanned) {
-				staffActions.push("ban")
+				staffActions.push(rpc.bannedRights.untilDate ? "change" : "ban")
+				banUntil = rpc.bannedRights.untilDate
 				if (roomPolicy.banMarkedPersonalChannel) {
 					assert.ok(rpc.channel instanceof Api.InputPeerChannel)
 					assert.ok(rpc.channel.channelId.equals(discussion!.peerId.channelId))
@@ -388,7 +390,8 @@ async function start(
 						rpc.channel instanceof Api.Channel &&
 							rpc.channel.id.equals(discussion!.peerId.channelId),
 					)
-					assert.ok(rpc.participant instanceof Api.InputUser)
+					if (banUntil) assert.ok(rpc.participant instanceof Api.InputPeerUser)
+					else assert.ok(rpc.participant instanceof Api.InputUser)
 				}
 				assert.ok(rpc.participant.userId.equals(bannedAuthor.id))
 				assert.equal(rpc.bannedRights.viewMessages, true)
@@ -434,8 +437,8 @@ async function start(
 						participant: new Api.ChannelParticipantBanned({
 							peer: new Api.PeerUser({ userId: bannedAuthor.id }),
 							date: Math.floor(Date.now() / 1000),
-							kickedBy: bigInt.one,
-							bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: 0 }),
+							kickedBy: spamScenario === "staff" ? bigInt(99) : bigInt.one,
+							bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: banUntil }),
 						}),
 						users: [bannedAuthor],
 					}
@@ -508,7 +511,21 @@ async function start(
 			if (spamScenario !== "staff") return actions.push("sendMessage")
 			assert.equal(peer, inputChat)
 			staffActions.push(`reply ${options.replyTo} ${options.message}`)
-			return { id: ++sequence }
+			const id = ++sequence
+			if (discussion)
+				discussion.rows.set(
+					id,
+					new Api.Message({
+						id,
+						date: Math.floor(Date.now() / 1000),
+						peerId: discussion.peerId,
+						fromId: new Api.PeerUser({ userId: bigInt(99) }),
+						out: true,
+						message: String(options.message),
+						replyTo: new Api.MessageReplyHeader({ replyToMsgId: Number(options.replyTo) }),
+					}),
+				)
+			return { id }
 		},
 		sendFile: async (_peer: unknown, options: { replyTo?: number }) => {
 			expressions.push({ kind: "sticker", id: options.replyTo })
@@ -708,6 +725,11 @@ async function start(
 					)
 				}
 				if (ctxPayload.RawBody === "зато по скидке") await plain("ещё и дёшево")
+				if (ctxPayload.RawBody === "ты тупвя") {
+					await beforeAnswer?.()
+					await plain("а кого ты имела в виду?")
+				}
+				if (ctxPayload.RawBody === "я про тех кто на картинке слева") await plain("там кот")
 				if (ctxPayload.RawBody === "не то") {
 					await beforeAnswer?.()
 					await plain("а ссылку пришлёшь?")
@@ -1080,6 +1102,25 @@ it("keeps a video attached across Yuki's reply and ignores unrelated follow-ups"
 	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки/u)
 	await inbound(8, "юки не смотри видео", replyTo(70))
 	assert.equal(turns.at(-1)?.media, undefined)
+	const question = rows!.get(73)!
+	question.replyTo = replyTo(71).replyTo
+	question.message = "юки это кто"
+	Object.defineProperty(question, "senderId", { value: bigInt(8), configurable: true })
+	const yuki = new Api.Message({
+		id: 75,
+		date: reply.date,
+		peerId: reply.peerId,
+		out: true,
+		fromId: new Api.PeerUser({ userId: bigInt(99) }),
+		message: "ты про автора?",
+		replyTo: replyTo(73).replyTo,
+	})
+	rows!.set(75, yuki)
+	await inbound(8, "юки это кто", replyTo(71))
+	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки.*только обложка/u)
+	await inbound(8, "нет, посмотри видео", replyTo(75))
+	assert.match(String(turns.at(-1)?.BodyForAgent), /Видео из ветки.*только обложка/u)
+	assert.equal((turns.at(-1)!.media as { messageId: string }[])[0].messageId, "71")
 })
 
 it("checks a marked personal channel on a regular post comment and bans and removes it once without a model", async (t) => {
@@ -1431,6 +1472,48 @@ it("guesses from the Crocodile leader and clicks the current game button on requ
 	assert.equal(turns.length, turnsBeforeButton)
 })
 
+it("edits a current ban on a trusted reply to the receipt once, without another cleanup or model turn", async (t) => {
+	const f = await start(
+		t,
+		["7", "8"],
+		true,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		1,
+		true,
+		true,
+		false,
+		false,
+		false,
+		false,
+		"staff",
+	)
+	const anchor = await f.push(17, "обычный комментарий", replyTo(70))
+	await f.checkpoint(anchor)
+	const order = await f.push(7, "/ban", replyTo(anchor))
+	await f.checkpoint(order)
+	const receipt = order + 1
+	assert.equal(f.rows?.get(receipt)?.message, "забанен")
+	const prior = f.turns.length
+	const removed = f.deletions.slice()
+	const request = "Ты забанила навсегда, измени ограничения на 7 дней"
+	await f.inbound(8, request, replyTo(receipt))
+	assert.equal(f.turns.length, prior)
+	assert.deepEqual(f.sent, ["изменила срок бана на 7д"])
+	assert.deepEqual(f.deletions, removed)
+	assert.equal(f.staffActions.filter((a) => a === "change").length, 1)
+	assert.equal(f.staffActions.filter((a) => a === "ban").length, 1)
+	const last = (await f.moderationStore()).history.at(-1)!
+	assert.deepEqual([last.targetId, last.actorId, last.durationSec], ["17", "8", 7 * 86400])
+	await f.inbound(8, request, replyTo(72))
+	assert.match(f.sent.at(-1)!, /подтверждение/u)
+	assert.equal(f.staffActions.filter((a) => a === "change").length, 1)
+	assert.equal(f.turns.length, prior)
+})
+
 for (const command of ["/ban", "/dban"]) {
 	it(`uses the replied message for ${command} and removes copies without deleting the anchor twice`, async (t) => {
 		const { push, checkpoint, turns, rows, deletions, checkedBans, staffActions } = await start(
@@ -1674,6 +1757,19 @@ it("separates two new questions in one debounce window", async (t) => {
 	)
 })
 
+it("leaves a vulnerable DM exchange to the agent, respects explicit sticker requests, and resumes after forgetting", async (t) => {
+	const f = await start(t, ["7"], true, true, 0, undefined, true)
+	await f.inbound(7, "мне страшно опозориться")
+	await f.inbound(7, "спасибо большое")
+	assert.equal(f.expressions.length, 0)
+	assert.match(String(f.turns.at(-1)?.GroupSystemPrompt), /о переживаниях/u)
+	await f.inbound(7, "пришли стикер")
+	assert.match(String(f.turns.at(-1)?.GroupSystemPrompt), /message sticker/u)
+	await f.inbound(7, "забудь")
+	await f.inbound(7, "спасибо большое")
+	assert.deepEqual(f.expressions, [{ kind: "reaction", id: 105 }])
+})
+
 it("reacts to a DM thanks once and never replaces a substantive question", async (t) => {
 	const { inbound, expressions, turns, sent } = await start(
 		t,
@@ -1835,6 +1931,19 @@ it("skips background praise under a channel post before dispatching to the model
 	await inbound(20, "Классное аниме", { replyTo: { replyToMsgId: 70 } })
 	assert.deepEqual(sent, [])
 	assert.deepEqual(turns, [])
+})
+
+it("takes the same speaker's concrete clarification on the original reply over a late question", async (t) => {
+	const gate = Promise.withResolvers<void>()
+	const f = await start(t, ["7"], true, false, 0, () => gate.promise, false, false, 0, false)
+	const first = await f.push(7, "ты тупвя", replyTo(72))
+	await until(() => f.turns.length === 1)
+	const next = f.push(7, "я про тех кто на картинке слева", replyTo(72))
+	gate.resolve()
+	await Promise.all([f.checkpoint(first), f.checkpoint(await next)])
+	assert.match(String(f.turns[0].GroupSystemPrompt), /предмета для поиска/u)
+	assert.deepEqual(f.sent, ["там кот"])
+	assert.match(String(f.turns.at(-1)?.GroupSystemPrompt), /черновик был отменён/u)
 })
 
 it("drops an unsent aside when the same speaker follows up with a real question", async (t) => {

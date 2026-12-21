@@ -14,6 +14,7 @@ import {
 	sendStickerDocument,
 	unsuitable,
 } from "./actions.js"
+import { seriousPair } from "./conversation-tone.js"
 import { raceWithAbort } from "./lifecycle.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
 import { drawingById } from "./sticker-drawings.js"
@@ -199,6 +200,7 @@ export type ExpressionRequest = {
 // A sticker is an optional second beat of an already delivered social reply.
 // Never infer a mood from the other person's sticker alt or a bare keyword alone.
 export function suitablePair(input: string, answer: string, expressive = false) {
+	if (seriousPair(input, answer)) return false
 	if (
 		expressive &&
 		classifyExpression(input) === "thanks" &&

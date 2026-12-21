@@ -11,7 +11,7 @@ Yuki can remember who promised to finish a show, ask about it later, or let a si
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-2026.12.10-7059d4?style=flat-square)](openclaw.plugin.json)
 [![Telegram](https://img.shields.io/badge/Telegram-MTProto-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://core.telegram.org/api)
-[![Tests](https://img.shields.io/badge/tests-971_passed-238636?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-986_passed-238636?style=flat-square)](#verification)
 [![Stickers](https://img.shields.io/badge/stickers-43-cc5993?style=flat-square)](src/sticker-drawings.ts)
 [![License](https://img.shields.io/badge/license-MIT-238636?style=flat-square)](LICENSE)
 
@@ -156,13 +156,13 @@ npm test
 npm run stats
 ```
 
-The public build passed **971 tests** across **87 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
+The public build passed **986 tests** across **89 test files** using Node's test runner. The suite uses test doubles for Telegram. The [statistics script](scripts/stats.mjs) counts TypeScript lines under `src/` and separates runtime code from tests and helpers.
 
 | TypeScript | Files | Physical lines | Code lines |
 |---|---:|---:|---:|
-| Runtime | 95 | 33,239 | 31,230 |
-| Tests and helpers | 88 | 25,248 | 24,277 |
-| **Total** | **183** | **58,487** | **55,507** |
+| Runtime | 97 | 33,816 | 31,781 |
+| Tests and helpers | 90 | 25,782 | 24,799 |
+| **Total** | **187** | **59,598** | **56,580** |
 
 ## Credits
 

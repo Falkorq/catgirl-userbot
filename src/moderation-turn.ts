@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { createBanNotice } from "./ban-term.js"
 import { chatIdsMatch, isGroupChatAllowed, type PluginConfig } from "./config.js"
 import { parseDurationSeconds } from "./group-commands.js"
 import type { GroupOperation } from "./group-operations.js"
@@ -23,6 +24,7 @@ export const moderationTurn = new AsyncLocalStorage<{
 	commentReplyId?: number
 	accountId?: string
 	linkedReply?: LinkedReply
+	banNotice?: ReturnType<typeof createBanNotice>
 	afterBan?: (target: string, fresh: boolean) => Promise<CleanupResult | undefined>
 }>()
 

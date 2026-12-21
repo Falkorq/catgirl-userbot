@@ -109,15 +109,19 @@ The last checked drawing per mood is remembered for up to a day so a restart doe
 
 Юки помнит до суток, какой проверенный стикер последним выбрала для каждой эмоции. Если подходит только один рисунок, он может повториться после обычной паузы.
 
+After someone mentions fear or distress, Yuki pauses automatic stickers and reactions for that speaker in that conversation for up to eight minutes. A direct sticker request still goes to the agent. The temporary flag contains a message ID and timestamp. It is cleared on restart.
+
+Если собеседник говорит, что ему страшно или тяжело, Юки делает паузу в автоматических стикерах и реакциях для этого человека в этой беседе. Пауза длится до восьми минут. Явную просьбу о стикере по-прежнему получает модель. В оперативной памяти остаются только номер сообщения и время.
+
 ## Video previews
 
 For a 3×3 contact sheet, install FFmpeg with `ffprobe` on the gateway host. On Linux the plugin calls `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`. On other platforms it uses `PATH`. The plugin samples supported MP4, MOV and M4V clips up to five minutes long and up to 25 MiB, subject to `maxInboundMediaBytes`. A vision model receives the sheet or, if decoding fails, an available Telegram thumbnail. This step does not process audio.
 
 Для коллажа 3×3 установи FFmpeg с `ffprobe` на машине шлюза. В Linux плагин ищет обе программы в `/usr/bin`, на других системах использует `PATH`. Для поддерживаемых MP4, MOV и M4V действуют ограничения в пять минут и 25 МиБ с учётом `maxInboundMediaBytes`. Если получить кадры не удалось, Юки попробует передать модели обложку из Telegram. Этот этап не обрабатывает звук.
 
-For a follow-up, reply directly to the video or to Yuki’s answer. A short-lived receipt lets the original requester return to that clip in the same thread for ten minutes. The plugin checks the source message and document ID again.
+For a follow-up, reply directly to the video or to Yuki’s answer. A short-lived receipt lets the original requester return to that clip in the same thread for ten minutes. The plugin checks the source message and document ID again. Short questions without a question mark also work. A follow-up can go through Yuki’s reply to the same person’s original question about the video.
 
-Для уточнения ответь на само видео или на реплику Юки. Даже если Юки ответила без цитаты, автор запроса может вернуться к ролику в той же ветке в течение десяти минут. Плагин повторно сверяет сообщение и ID видео.
+Для уточнения ответь на само видео или на реплику Юки. Даже если Юки ответила без цитаты, автор запроса может вернуться к ролику в той же ветке в течение десяти минут. Плагин повторно сверяет сообщение и ID видео. Можно спросить «юки кто это» без вопросительного знака, а потом уточнить вопрос реплаем на ответ Юки.
 
 ## Delivery diagnostics
 
@@ -179,6 +183,14 @@ For the isolated model calls, the host must authorize the `userbot` agent and th
 | `/d` | Delete the replied-to message | Удалить сообщение по реплаю |
 | `/dwarn` · `/dmute 2h` · `/dban` | Combine deletion with the chosen action | Удалить сообщение и применить выбранную меру |
 | `/who` · `/history` | Inspect the target or its moderation history | Узнать участника или посмотреть историю мер |
+
+**Changing the duration of a current ban**
+
+With `moderation: true`, a configured priority sender with command access can reply to Yuki’s ban confirmation within ten minutes or directly address Yuki in a reply to the banned member. The plugin checks the current ban and rights, changes the expiration once, then reads it back. The confirmation link is held in memory and expires on restart. If Telegram cannot confirm the result, check the member’s status before taking further action. A change of term never unbans the member or repeats message cleanup.
+
+**Как изменить срок действующего бана**
+
+При `moderation: true` участник из `prioritySenders` с доступом к командам может ответить на подтверждение Юки в течение десяти минут. Например, «измени срок бана на 7 дней». После перезапуска можно обратиться к Юки реплаем на сообщение самого участника. Плагин проверяет действующий бан и права, один раз меняет срок и сверяет дату окончания в Telegram. Если подтверждения нет, сначала проверь статус участника. При смене срока Юки не снимает бан и не запускает повторное удаление сообщений.
 
 **Optional policies for an exact group**
 

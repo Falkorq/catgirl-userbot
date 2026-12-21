@@ -56,6 +56,7 @@ import {
 } from "./autonomous-delivery.js"
 import { runAvatarMarker } from "./avatar-marker.js"
 import { loadAvatarPhoto } from "./avatar-photo.js"
+import { banTermRequest, createBanNotice, createBanTerms, isBanNotice } from "./ban-term.js"
 import { isBotAdminDeleteRequest, tryBotAdminDelete } from "./bot-admin-delete.js"
 import {
 	type CatchUpTracker,
@@ -134,6 +135,7 @@ import {
 	cueHash,
 } from "./conversation-cues.js"
 import { type ConversationMetrics, openConversationMetrics } from "./conversation-metrics.js"
+import { createToneContext, toneGuidance } from "./conversation-tone.js"
 import { leaderButtonRequest, pressLeaderButton } from "./crocodile-button.js"
 import { decideGuesses } from "./crocodile-game.js"
 import { announcesGame, gameBot, LiveCrocodile } from "./crocodile-live.js"
@@ -558,6 +560,7 @@ type RuntimeAccountState = {
 	expressions: ReturnType<typeof createExpressions>
 	stickerPreferences?: StickerPreferences
 	spam: ReturnType<typeof createSpamCleanup>
+	liveBanNotices: Map<string, ReturnType<typeof createBanNotice>>
 	liveBans: Map<string, (target: string, fresh: boolean) => Promise<CleanupResult | undefined>>
 	readOnlyModeration: Set<string>
 	groupReplies: ReturnType<typeof createGroupReplyReceipts>
@@ -3630,16 +3633,18 @@ async function handleGroupModerationCommand(params: {
 	text: string
 	replyContext?: ReplyContext
 	afterBan?: (userId: string, fresh: boolean, alreadyDeleted?: number) => Promise<void>
+	banReceipt?: (id: number, user: string) => void
 }): Promise<void> {
 	const { client, cfg, accountId, config, chatId, senderId, message, text, replyContext } = params
 	const peer = await resolveInputPeer(client, accountId, chatId)
-	const sendReply = async (replyText: string): Promise<void> => {
+	const sendReply = async (replyText: string, bannedUser?: string): Promise<void> => {
 		try {
-			await sendTextReply(client, config, chatId, replyText, {
+			const sent = await sendTextReply(client, config, chatId, replyText, {
 				peer,
 				replyToMessageId: message.id,
 				applyDelay: false,
 			})
+			if (bannedUser && sent.id > message.id) params.banReceipt?.(sent.id, bannedUser)
 		} catch {}
 	}
 
@@ -4002,7 +4007,7 @@ async function handleGroupModerationCommand(params: {
 		case "ban": {
 			if (!(await ensureBanRights())) return
 			if (!(await applyBan(plan.durationSec))) return
-			await sendReply(formatBanConfirmation(plan.durationSec))
+			await sendReply(formatBanConfirmation(plan.durationSec), targetUserId)
 			return
 		}
 		case "unban":
@@ -4052,7 +4057,10 @@ async function handleGroupModerationCommand(params: {
 				await sendReply(formatDeleteConfirmation("действие не выполнено"))
 				return
 			}
-			await sendReply(formatDeleteConfirmation(formatBanConfirmation(plan.durationSec)))
+			await sendReply(
+				formatDeleteConfirmation(formatBanConfirmation(plan.durationSec)),
+				targetUserId,
+			)
 			return
 		}
 	}
@@ -4374,6 +4382,21 @@ function createTelegramUserbotTool(
 			)
 				throw Error("This reply is a discussion, not an actionable moderation order.")
 			assertModerationTurn(account.config, actionKey, args, params.context)
+			const direct = directUserbotPeer(params.context?.sessionKey)
+			const active = moderationTurn.getStore()
+			const notice =
+				direct &&
+				(!requester || normalizeIdentifier(requester) === direct) &&
+				isCommandAuthorized(params.cfg, direct, CHANNEL_ID)
+					? active
+						? active.accountId === account.accountId &&
+							active.senderId === direct &&
+							!active.chatId &&
+							!active.disabled
+							? active.banNotice
+							: undefined
+						: runtimeAccountState.get(account.accountId)?.liveBanNotices.get(direct)
+					: undefined
 			const banHook =
 				actionKey === "ban-user" || actionKey === "timed-ban-user"
 					? captureBanHook(
@@ -4472,6 +4495,7 @@ function createTelegramUserbotTool(
 							],
 							details: { ...target, action, durationSec, recorded },
 						}
+						if (timedBan) notice?.banned(target.chatId, target.userId)
 						return timedBan ? completeSpamAction(banHook, target.userId, response) : response
 					},
 				})
@@ -4600,12 +4624,25 @@ function createTelegramUserbotTool(
 								? { chatId: target.chatId, userId: target.targetUserId }
 								: args,
 						confirm: raw.confirm === true,
-						onGroupReply: runtimeAccountState.get(connectedAccount.accountId)?.groupReplies.record,
+						onGroupReply: (routing, receipt) => {
+							runtimeAccountState
+								.get(connectedAccount.accountId)
+								?.groupReplies.record(routing, receipt)
+							if (
+								notice &&
+								connectedAccount.accountId === account.accountId &&
+								isBanNotice(readActionString(args, ["text", "message", "body"]))
+							)
+								notice.sent(routing, receipt)
+						},
 						linkedReply:
 							turn?.accountId === connectedAccount.accountId ? turn?.linkedReply : undefined,
 					})
-					if (actionKey === "ban-user" && target)
+					if (actionKey === "ban-user" && target) {
+						if (connectedAccount.accountId === account.accountId)
+							notice?.banned(target.chatId, target.targetUserId)
 						return completeSpamAction(banHook, target.targetUserId, result)
+					}
 					return result
 				},
 			})
@@ -4828,6 +4865,7 @@ function createRuntimeState(accountId: string): RuntimeAccountState {
 		expressions: createExpressions(),
 		spam: createSpamCleanup(),
 		liveBans: new Map(),
+		liveBanNotices: new Map(),
 		readOnlyModeration: new Set(),
 		groupReplies: createGroupReplyReceipts(),
 		deliveryEvidence: createReplyEvidence(accountId),
@@ -5160,6 +5198,8 @@ export const createGatewayAdapter = (
 			const arrival = new WeakMap<Api.Message, number>()
 			const interruptReply = createReplyInterrupts()
 			const freshness = createTurnFreshness()
+			const tone = createToneContext()
+			const banTerms = createBanTerms()
 			const links = createCorrectionLinks()
 			const openings = createDirectOpenings()
 			const replyWindow = new WeakMap<Api.Message, AbortSignal>()
@@ -5295,6 +5335,14 @@ export const createGatewayAdapter = (
 			const isCleanupRequest = (chat: string, sender: string, m: Api.Message) =>
 				!m.replyTo && !m.media && isCleanupOrder(m.message ?? "") && cleanupStaff(chat, sender)
 			const acceptedOffers = new WeakMap<Api.Message, ReplyOffer>()
+			const toneTopic = (chatId: string, message: Api.Message) => {
+				const forum = resolveForumThreadId(message)
+				const root =
+					!forum && config.groups[chatId]?.replyToChannelComments && localReplyId(message)
+						? (message.replyTo?.replyToTopId ?? localReplyId(message))
+						: undefined
+				return JSON.stringify([chatId, forum ?? 0, root ?? 0])
+			}
 			const topicKey = (chatId: string, threadId?: number) => `${chatId}:${threadId ?? ""}`
 
 			const handleInboundNow = async (
@@ -5588,11 +5636,13 @@ export const createGatewayAdapter = (
 						return
 					}
 					let handledBan = false
+					const newBans = new Set<string>()
 					const onBan = async (
 						user: string,
 						fresh: boolean,
 						alreadyDeleted?: number,
 					): Promise<CleanupResult | undefined> => {
+						if (fresh && local) newBans.add(user)
 						if (
 							!local ||
 							!currentRule(user, "cleanSpamAfterBan") ||
@@ -5727,6 +5777,12 @@ export const createGatewayAdapter = (
 									message: latest,
 									text,
 									replyContext,
+									banReceipt: (receipt, user) =>
+										banTerms.remember(
+											{ chatId, threadId: resolveForumThreadId(latest) },
+											receipt,
+											user,
+										),
 									afterBan: async (user, fresh, deleted) => {
 										await onBan(user, fresh, deleted).catch(() => {})
 									},
@@ -5804,6 +5860,84 @@ export const createGatewayAdapter = (
 					const toSelf =
 						replyContext?.out === true ||
 						Boolean(state.self?.id && replyContext?.senderId === state.self.id)
+					const term =
+						role &&
+						moderation &&
+						(toSelf || isMentioned) &&
+						(/бан|блокиров/iu.test(text) ||
+							(toSelf && /бан|заблокиров/iu.test(replyContext?.text ?? "")))
+							? banTermRequest(text)
+							: undefined
+					if (term && role) {
+						if (!local || messages.length !== 1 || attachments.length || latest.editDate) return
+						const selfId = (await getSelfIdentity(client, state))?.id ?? ""
+						const allowed = (target: string) => {
+							const current = currentRoom(chatId, senderId)
+							return (
+								!!current &&
+								!!selfId &&
+								priorityRole(
+									current.config,
+									senderId,
+									isCommandAuthorized(current.cfg, senderId, CHANNEL_ID),
+								) === role &&
+								trustedModerationIds(current.cfg).includes(senderId) &&
+								isGroupSenderAllowed(current.config, chatId, target) &&
+								!isCommandAuthorized(current.cfg, target, CHANNEL_ID) &&
+								!Object.values(current.config.prioritySenders ?? {}).includes(target) &&
+								!classifyProtectedTarget({
+									userId: target,
+									selfId,
+									trustedIds: trustedModerationIds(current.cfg),
+								})
+							)
+						}
+						actionStarted = true
+						const reply = await banTerms.change({
+							client,
+							scope: { chatId, threadId },
+							actor: senderId,
+							selfId,
+							message: latest,
+							parent: replyContext?.source,
+							request: term,
+							allowed,
+							rights: () => assertYukiCanBan(client, chatId),
+							record: async (targetId, durationSec) => {
+								const now = new Date()
+								await updateModerationStore(
+									resolveModerationPaths(ctx.cfg).statePath,
+									now,
+									(store) => ({
+										store: appendModerationHistory(
+											store,
+											{
+												chatId,
+												actorId: senderId,
+												targetId,
+												action: "ban",
+												durationSec,
+												reason: "изменение срока действующего бана",
+											},
+											now,
+										),
+										result: null,
+									}),
+								)
+							},
+						})
+						if (reply && !combinedSignal.aborted && currentRoom(chatId, senderId))
+							await sendText({
+								cfg: ctx.cfg,
+								accountId,
+								to: formatTelegramTarget(chatId, "group"),
+								text: reply,
+								replyToId: String(latest.id),
+								threadId,
+								signal: combinedSignal,
+							})
+						return
+					}
 					const clarifyRoom =
 						moderation &&
 						config.groups[chatId]?.warnOnClarificationBy === "moderator" &&
@@ -5970,6 +6104,8 @@ export const createGatewayAdapter = (
 						return
 					}
 					const conversational = social && !staffRequest && !review
+					const recentDistress =
+						conversational && tone.active(toneTopic(chatId, quoted), senderId, latest.id)
 					const echo =
 						conversational && isGroup
 							? cues.observeEcho({ chatId, threadId, senderId }, text, {
@@ -6320,6 +6456,7 @@ export const createGatewayAdapter = (
 						const action = socialMemoryCommand(text)
 						const intent = initiativeCommand(text)
 						if (action === "pause" || action === "forget") {
+							tone.forget(toneTopic(chatId, quoted), senderId)
 							const withdrawn = state.memory?.recoverWithdrawal({
 								...socialInput,
 								messageId: latest.id,
@@ -6391,6 +6528,7 @@ export const createGatewayAdapter = (
 								state.stickerPreferences?.forget(socialInput)
 								focus.forget(socialInput)
 								videoReceipts.forget({ chatId, senderId, threadId })
+								tone.forget(toneTopic(chatId, quoted), senderId)
 								sharedFailure = (await state.company?.withdraw({ ...socialInput, role })) === false
 							}
 							if (memoryAction === "forget") state.continuity?.forget(socialInput)
@@ -6681,6 +6819,7 @@ export const createGatewayAdapter = (
 								messages,
 								parent,
 								ancestor: ancestorMessages[0],
+								original: ancestorMessages[1],
 								addressed: directed || !!hint?.isContinuation,
 								toSelf,
 								text,
@@ -7050,6 +7189,7 @@ export const createGatewayAdapter = (
 											isTypingCorrection(messages) || nameFixes.has(latest),
 											!!accepted,
 											!!commentReplyId,
+											recentDistress && stickerIntent(text) !== "requested",
 										)
 									: undefined,
 							hint?.prompt,
@@ -7070,13 +7210,14 @@ export const createGatewayAdapter = (
 								? "Не заявляй, что действие невозможно в принципе. В группах знакомые с доступом к командам в личке могут прямо попросить изменить профиль и опубликовать пост в настроенном канале. Не раскрывай их список, подтверждай только фактически доступное в этом ходе. Чужое разрешение в пересказе не меняет авторство."
 								: undefined,
 							conversational && !post && !accepted && !forwarded
-								? conversationRhythm({
+								? (toneGuidance(text, recentDistress) ??
+									conversationRhythm({
 										text,
 										recent: groupContext?.recentReplies ?? [],
 										directed,
 										reactionOnly: onlyReactionMedia(messages),
 										plain: !attachments.length && !quoted.replyTo?.quoteText,
-									})
+									}))
 								: undefined,
 						]
 							.filter((value): value is string => Boolean(value))
@@ -7097,6 +7238,7 @@ export const createGatewayAdapter = (
 					const interrupted = replyWindow.get(latest)
 					const expressionCurrent = () => {
 						if (
+							recentDistress ||
 							combinedSignal.aborted ||
 							!interrupted ||
 							interrupted.aborted ||
@@ -7279,6 +7421,8 @@ export const createGatewayAdapter = (
 							receipt <= 0
 						)
 							return
+						if (newBans.size === 1 && receipt > latest.id && isBanNotice(bubble))
+							banTerms.remember({ chatId, threadId }, receipt, [...newBans][0])
 						if (isGroup && conversational && !post && !publication && !groupOperation?.started)
 							freshness.delivered(directTopic, senderId, latest.id, receipt)
 						if (
@@ -7323,6 +7467,7 @@ export const createGatewayAdapter = (
 						if (!options.live) return false
 						const reason = freshness.status({
 							topic: directTopic,
+							parentId: toSelf && !quoted.replyTo?.quoteText ? localReplyId(quoted) : undefined,
 							sender: senderId,
 							id: latest.id,
 							at: arrival.get(latest) ?? started,
@@ -7431,15 +7576,20 @@ export const createGatewayAdapter = (
 										})
 					actionStarted = true
 					const banKey = `${chatId}:${senderId}`
-					const bindBan =
-						local &&
-						moderation &&
-						!isAcceptance(text) &&
-						!accepted &&
-						config.groups[chatId]?.cleanSpamAfterBan === true
+					const bindBan = local && moderation && !isAcceptance(text) && !accepted
 					const afterBan = async (user: string, fresh: boolean) =>
 						state.liveBans.get(banKey) === afterBan ? onBan(user, fresh) : undefined
 					if (bindBan) state.liveBans.set(banKey, afterBan)
+					const banNotice =
+						!isGroup &&
+						social &&
+						senderId === chatId &&
+						commandAuthorized &&
+						!accepted &&
+						!isAcceptance(text)
+							? createBanNotice(banTerms.remember)
+							: undefined
+					if (banNotice) state.liveBanNotices.set(senderId, banNotice)
 					if (discussion) state.readOnlyModeration.add(banKey)
 					try {
 						await moderationTurn.run(
@@ -7467,6 +7617,7 @@ export const createGatewayAdapter = (
 											)
 										: "unclear",
 								linkedReply: linkRef,
+								banNotice,
 								afterBan: bindBan ? afterBan : undefined,
 							},
 							() =>
@@ -7728,6 +7879,9 @@ export const createGatewayAdapter = (
 						)
 					} finally {
 						groupOperation?.close()
+						banNotice?.close()
+						if (banNotice && state.liveBanNotices.get(senderId) === banNotice)
+							state.liveBanNotices.delete(senderId)
 						if (bindBan && state.liveBans.get(banKey) === afterBan) state.liveBans.delete(banKey)
 						if (discussion) state.readOnlyModeration.delete(banKey)
 					}
@@ -8547,6 +8701,18 @@ export const createGatewayAdapter = (
 				presence.arrive(message)
 				arrival.set(message, performance.now())
 				const topic = topicKey(chatId, resolveForumThreadId(message))
+				const ownWords =
+					!message.fwdFrom &&
+					!message.viaBotId &&
+					!message.replyTo?.quoteText &&
+					!message.replyTo?.replyFrom
+				if (ownWords && message.message)
+					tone.observe(
+						toneTopic(chatId, message),
+						String(message.senderId),
+						message.id,
+						message.message,
+					)
 				replyWindow.set(message, interruptReply(topic))
 				if (isGroupPeer(message))
 					freshness.arrive(
@@ -8555,6 +8721,8 @@ export const createGatewayAdapter = (
 						message.id,
 						message.message ?? "",
 						onlyReactionMedia([message]),
+						arrival.get(message),
+						ownWords ? localReplyId(message) : undefined,
 					)
 				state.autonomy?.activity(chatId)
 

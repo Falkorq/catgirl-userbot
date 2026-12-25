@@ -64,7 +64,7 @@ function fixture(t: TestContext) {
 	const state = {
 		row: m as Api.Message | undefined,
 		allowed: true,
-		about: "слова в профиле 18+",
+		about: "порно 18+",
 		mode: "full",
 		reads: 0,
 		profile: 0,
@@ -138,7 +138,7 @@ it("checks only the linked comment author, including a scoped min user without a
 			})
 		const result = await inspect()
 		assert.match(result, /18\+ в описании/u)
-		assert.doesNotMatch(result, /слова в профиле|123|забан|удалил/u)
+		assert.doesNotMatch(result, /порно|123|забан|удалил/u)
 		assert.equal(state.reads, 2)
 		assert.equal(state.profile, 2)
 		if (mode !== "full") {

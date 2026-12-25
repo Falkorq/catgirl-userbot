@@ -1,6 +1,7 @@
 import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { peerCache, resolveHistoryPeer } from "./peer-cache.js"
+import { spamBotBio, spamBotChannel } from "./spam-bots.js"
 
 type ChannelCheck = "marked" | "clear" | "unknown"
 
@@ -101,29 +102,39 @@ function normalizeBadgeText(raw: string): string {
 	return out
 }
 
-// Match the literal badge, including full-width/math digits and plus variants.
-// Do not turn other Unicode numerals into a badge or match the tail of a year or a sum.
-export function markedTitle(title: string, context: "channel" | "bio" = "channel"): boolean {
-	let normalized = normalizeBadgeText(title)
-	if (context === "bio") {
-		normalized = normalized
-			.replace(
-				/(?<![\p{L}\d])(?:node(?:\.?js)?|python|go|java|rust|ubuntu|debian|ios|android|xcode|sdk|api|react|vue|next(?:\.?js)?|postgres(?:ql)?|cuda|php)\s*18\+(?![\d+])/giu,
-				" ",
-			)
-			.replace(/18\+\s*(?:час\p{L}*|лет|год\p{L}*|yrs?|years?|hrs?|hours?|days?|дн\p{L}*)/giu, " ")
-			.replace(
-				/(?<![\p{L}\d])(?:художник|артист|автор|музыкант|дизайнер|монтаж[её]р|стример|artist|creator|writer|dev(?:eloper)?)[,\s]+18\+(?!\s*(?:арт|контент|фото|видео|канал|портрет|nsfw|слив|чат|групп|онли|only|приват))/giu,
-				" ",
-			)
-			.replace(/(?<![\p{L}\d])dni\s*18\+(?![\d+])/giu, " ")
-	}
+function hasBadge(normalized: string): boolean {
 	if (/🔞/u.test(normalized)) return true
 	if (/(?<!\d)(?<!\d[.,])18\s*\+(?!\s*[\d+])/u.test(normalized)) return true
 	if (/(?<!\d)(?<!\d[.,])18\s*\+\s+(?:20\d\d(?![\d])|\d{1,2}\/\d{1,2})/u.test(normalized))
 		return true
 	if (/(?<![\p{L}\d+])\+18(?![\d+])/u.test(normalized)) return true
 	return false
+}
+
+// In a bio an 18+ badge is only a mark when the same text has unambiguous
+// NSFW context. "Мне 18+", "18+ студент", "18+ игры" and "18+ арт" are
+// ordinary text; a false negative here is safer than a wrongful permanent ban.
+const BIO_NSFW_CONTEXT =
+	/(?<![\p{L}\p{N}])(?:nsfw|porn\p{L}*|xxx|hentai|хентай|порн\p{L}*|секс(?:а|у|ом|е)?|секс[- ]?(?:бот\p{L}*|чат\p{L}*|знакомств\p{L}*|видео|фото|услуг\p{L}*|досуг|игрушк\p{L}*)|эрот\p{L}*|интим\p{L}*|онлифанс\p{L}*|онли|onlyfans|only\s*fans|слив(?:ы|а|у|ом|е)?|взросл\p{L}*|раздет\p{L}*|разден\p{L}*|раздева\p{L}*|мастурб\p{L}*|вебкам\p{L}*|проститут\p{L}*|эскортниц\p{L}*|шлю[хш]\p{L}*|похотлив\p{L}*|сиськ\p{L}*|сисек|голых|голые|голую|голая|ню)(?![\p{L}])/iu
+
+function bioMarked(normalized: string): boolean {
+	if (/🔞/u.test(normalized)) return true
+	const badgeText = normalized
+		.replace(
+			/(?<![\p{L}\d])(?:node(?:\.?js)?|python|go|java|rust|ubuntu|debian|ios|android|xcode|sdk|api|react|vue|next(?:\.?js)?|postgres(?:ql)?|cuda|php)\s*18\+(?![\d+])/giu,
+			" ",
+		)
+		.replace(/18\+\s*(?:час\p{L}*|лет|год\p{L}*|yrs?|years?|hrs?|hours?|days?|дн\p{L}*)/giu, " ")
+		.replace(/(?<![\p{L}\d])dni\s*18\+(?![\d+])/giu, " ")
+	if (!hasBadge(badgeText)) return false
+	return BIO_NSFW_CONTEXT.test(normalized)
+}
+
+// Match the literal badge, including full-width/math digits and plus variants.
+// Do not turn other Unicode numerals into a badge or match the tail of a year or a sum.
+export function markedTitle(title: string, context: "channel" | "bio" = "channel"): boolean {
+	const normalized = normalizeBadgeText(title)
+	return context === "bio" ? bioMarked(normalized) : hasBadge(normalized)
 }
 
 type Profile = { fullUser: Api.UserFull; author: Api.User }
@@ -210,19 +221,19 @@ export async function readPersonalChannel(
 			userId,
 			new Api.InputPeerUser({ userId: author.id, accessHash: author.accessHash }),
 		)
+	const bioMarkedText = (about: string | undefined) =>
+		markedTitle(about ?? "", "bio") || spamBotBio(about)
 	const reread = async (source: "bio" | "avatar", photoId?: string) => {
 		const fresh = profile(await read(), userId)
 		if (!fresh) return false
 		if (hasPersonalPhoto(fresh.author, fresh.fullUser) !== hasPersonalPhoto(author, fullUser))
 			return false
 		if (source === "bio")
-			return (
-				fresh.fullUser.about === fullUser.about && markedTitle(fresh.fullUser.about ?? "", "bio")
-			)
+			return fresh.fullUser.about === fullUser.about && bioMarkedText(fresh.fullUser.about)
 		if (hasPersonalPhoto(fresh.author, fresh.fullUser)) return false
 		return !!photoId && userPhotoId(fresh.author, fresh.fullUser) === photoId
 	}
-	if (extra?.bio && markedTitle(fullUser.about ?? "", "bio")) {
+	if (extra?.bio && bioMarkedText(fullUser.about)) {
 		if (!(await reread("bio"))) return "unknown"
 		extra.onSource?.("bio")
 		return "marked"
@@ -258,7 +269,7 @@ export async function readPersonalChannel(
 					current.title !== title
 				)
 					result = "unknown"
-				else if (markedTitle(current.title)) {
+				else if (markedTitle(current.title) || spamBotChannel(current.title, fullUser.about)) {
 					extra?.onSource?.("channel")
 					return "marked"
 				}

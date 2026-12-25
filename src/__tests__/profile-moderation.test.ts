@@ -325,10 +325,10 @@ it("never bans on a replaced avatar, changed bio, personal photo or inconclusive
 			personal: scenario === "personal",
 		})
 		if (scenario === "changed bio") {
-			f.state.about = "фото 18+"
+			f.state.about = "фото 🔞"
 			f.state.photo = undefined
 			f.state.beforeProfile = async () => {
-				if (f.profiles() === 2) f.state.about = "другой текст 18+"
+				if (f.profiles() === 2) f.state.about = "другой текст 🔞"
 			}
 		}
 		const p = f.input()
@@ -352,7 +352,14 @@ it("never bans on a replaced avatar, changed bio, personal photo or inconclusive
 })
 
 it("stops before a ban on changed authority, membership, rights or age during review", async (t) => {
-	for (const reason of ["disabled", "admin", "rights", "stale"]) {
+	// Protected admins stay handled; expired/failed reviews return false so the
+	// comment still gets a normal turn instead of being swallowed.
+	for (const [reason, expected] of [
+		["disabled", false],
+		["admin", true],
+		["rights", false],
+		["stale", false],
+	] as const) {
 		const f = fixture(t)
 		f.state.beforeParticipant = () => {
 			if (reason === "disabled") f.state.enabled = false
@@ -363,7 +370,7 @@ it("stops before a ban on changed authority, membership, rights or age during re
 			f.state.rights = async () => {
 				throw Error("missing rights")
 			}
-		assert.equal(await f.review(f.input()), true, reason)
+		assert.equal(await f.review(f.input()), expected, reason)
 		assert.equal(f.profiles(), 1)
 		assert.deepEqual(f.bans, [], reason)
 		assert.deepEqual(f.deletes, [], reason)
@@ -431,20 +438,37 @@ it("coalesces concurrent checks and handles a second comment without a second ba
 	)
 })
 
-it("limits concurrent profile lookups and releases slots when they finish", async (t) => {
+it("queues a bounded burst of concurrent profile lookups and releases slots when they finish", async (t) => {
 	const f = fixture(t)
 	f.state.title = "обычный канал"
 	const gate = Promise.withResolvers<void>()
 	f.state.beforeProfile = () => gate.promise
 	const runs = ["17", "18", "19", "20"].map((sender, i) => f.review(f.input(101 + i, sender)))
-	const overflow = f.input(105, "21")
-	const skipped = f.review(overflow)
-	gate.resolve()
-	assert.equal(await skipped, false)
-	assert.deepEqual(await Promise.all(runs), [false, false, false, false])
+	const queued = f.review(f.input(105, "21"))
+	await new Promise((resolve) => setImmediate(resolve))
 	assert.equal(f.profiles(), 4)
-	assert.equal(await f.review(overflow), false)
+	gate.resolve()
+	assert.equal(await queued, false)
+	assert.deepEqual(await Promise.all(runs), [false, false, false, false])
 	assert.equal(f.profiles(), 5)
+	assert.deepEqual(f.bans, [])
+})
+
+it("caps the waiting queue and returns before a discarded lookup swallows the comment", async (t) => {
+	const f = fixture(t)
+	f.state.title = "обычный канал"
+	const gate = Promise.withResolvers<void>()
+	f.state.beforeProfile = () => gate.promise
+	const active = Array.from({ length: 4 }, (_, i) => f.review(f.input(101 + i, String(17 + i))))
+	const waiting = Array.from({ length: 8 }, (_, i) => f.review(f.input(110 + i, String(30 + i))))
+	const overflow = f.review(f.input(130, "50"))
+	await new Promise((resolve) => setImmediate(resolve))
+	assert.equal(f.profiles(), 4)
+	assert.equal(await overflow, false)
+	gate.resolve()
+	assert.deepEqual(await Promise.all(waiting), Array(8).fill(false))
+	assert.deepEqual(await Promise.all(active), Array(4).fill(false))
+	assert.equal(f.profiles(), 12)
 	assert.deepEqual(f.bans, [])
 })
 
@@ -467,7 +491,7 @@ it("rechecks the profile after the confirmed-ban cache expires", async (t) => {
 	assert.ok(f.current.has(103))
 })
 
-it("never repeats an uncertain ban or delete and records only acknowledged actions", async (t) => {
+it("does not swallow an unconfirmed ban and never repeats an uncertain write immediately", async (t) => {
 	for (const action of ["ban", "delete"]) {
 		const f = fixture(t)
 		const lost = () => {
@@ -476,12 +500,13 @@ it("never repeats an uncertain ban or delete and records only acknowledged actio
 		if (action === "ban") f.state.onBan = lost
 		else f.state.onDelete = lost
 		const p = f.input()
-		assert.equal(await f.review(p), true)
-		assert.equal(await f.review(p), true)
-		assert.equal(f.bans.length, 1)
-		assert.equal(f.deletes.length, action === "ban" ? 0 : 1)
-		assert.deepEqual(f.records, action === "ban" ? [] : [["ban", 101]])
-		assert.equal(f.profiles(), 1)
+		const handled = action === "delete"
+		assert.equal(await f.review(p), handled, action)
+		assert.equal(await f.review(p), handled, action)
+		assert.equal(f.bans.length, 1, action)
+		assert.equal(f.deletes.length, action === "ban" ? 0 : 1, action)
+		assert.deepEqual(f.records, action === "ban" ? [] : [["ban", 101]], action)
+		assert.equal(f.profiles(), 1, action)
 	}
 })
 
@@ -530,4 +555,133 @@ it("observes account-wide flood waits even for a different author and limits fai
 	assert.equal(await f.review(f.input(105)), false)
 	assert.equal(f.profiles(), 3)
 	assert.deepEqual(f.bans, [])
+})
+
+it("bans and removes comments from NSFW and VPN spam-bot channels", async (t) => {
+	for (const [title, about] of [
+		["ИИ РАЗДЕНЕТ 👀", "Эксперт в своей области. Делюсь практическим опытом."],
+		["твоя похотливая дырка", ""],
+		["Byte VPN | попробуй", "для телефона, ноутбука и планшета"],
+		["Byte VPN ⚡ 10 дней бесплатно", "для телефона, ноутбука и планшета"],
+	]) {
+		const f = fixture(t)
+		f.state.title = title
+		f.state.about = about
+		assert.equal(await f.review(f.input()), true, title)
+		assert.equal(f.bans.length, 1, title)
+		assert.equal(f.bans[0].bannedRights.viewMessages, true, title)
+		assert.equal(f.bans[0].bannedRights.untilDate, 0, title)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]], title)
+		assert.deepEqual(
+			f.records,
+			[
+				["ban", 101],
+				["delete", 101],
+			],
+			title,
+		)
+		assert.deepEqual(f.sources, ["channel"], title)
+		assert.deepEqual([...f.current.keys()], [], title)
+	}
+})
+
+it("bans and removes bio-only NSFW or VPN spam profiles", async (t) => {
+	for (const about of ["порно 18+", "твоя похотливая дырка", "Byte VPN ⚡ 10 дней бесплатно"]) {
+		const f = fixture(t)
+		f.state.linked = false
+		f.state.about = about
+		assert.equal(await f.review(f.input()), true, about)
+		assert.equal(f.bans.length, 1, about)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]], about)
+		assert.deepEqual(
+			f.records,
+			[
+				["ban", 101],
+				["delete", 101],
+			],
+			about,
+		)
+		assert.deepEqual(f.sources, ["bio"], about)
+		assert.deepEqual([...f.current.keys()], [], about)
+	}
+})
+
+it("keeps comments from ordinary channels and normal 18+ bios on the normal path", async (t) => {
+	for (const [title, about] of [
+		["Nyan канал", "Мой блог об аниме"],
+		["Astrea | Аниме Новости", "Мне 18+"],
+		["Мой блог об аниме", "18+ студент"],
+		["Художник | Арт", "18+ арт"],
+		["Python | Разработка", "18+ игры"],
+		["Как настроить VPN", "для телефона, ноутбука и планшета"],
+		["Про VPN и безопасность", "VPN обсуждение"],
+	] as const) {
+		const f = fixture(t)
+		f.state.title = title
+		f.state.about = about
+		assert.equal(await f.review(f.input()), false, `${title} / ${about}`)
+		assert.deepEqual(f.bans, [], title)
+		assert.deepEqual(f.deletes, [], title)
+		assert.deepEqual(f.records, [], title)
+		assert.ok(f.current.has(101), title)
+	}
+})
+
+it("returns false instead of swallowing when a marked review expires", async (t) => {
+	const f = fixture(t)
+	f.state.beforeProfile = () => {
+		f.state.now += 90_000
+	}
+	assert.equal(await f.review(f.input(101)), false)
+	assert.deepEqual(f.bans, [])
+	assert.deepEqual(f.deletes, [])
+	assert.deepEqual(f.records, [])
+	assert.ok(f.current.has(101))
+	f.state.beforeProfile = () => {}
+	assert.equal(await f.review(f.input(103)), true)
+	assert.equal(f.bans.length, 1)
+})
+
+it("does not swallow a marked comment on a transient read error and retries after the short cache", async (t) => {
+	const f = fixture(t)
+	let fail = true
+	f.state.beforeProfile = async () => {
+		if (fail) throw Error("network")
+	}
+	assert.equal(await f.review(f.input(101)), false)
+	assert.equal(f.profiles(), 1)
+	assert.deepEqual(f.bans, [])
+	f.state.now += 29_999
+	assert.equal(await f.review(f.input(102)), false)
+	assert.equal(f.profiles(), 1)
+	f.state.now += 1
+	fail = false
+	assert.equal(await f.review(f.input(103)), true)
+	assert.equal(f.profiles(), 2)
+	assert.equal(f.bans.length, 1)
+	assert.deepEqual(f.records, [
+		["ban", 103],
+		["delete", 103],
+	])
+})
+
+it("recovers after an unconfirmed ban write once the short cache expires", async (t) => {
+	const f = fixture(t)
+	let fail = true
+	f.state.onBan = () => {
+		if (fail) throw Error("lost acknowledgement")
+	}
+	assert.equal(await f.review(f.input(101)), false)
+	assert.equal(f.bans.length, 1)
+	f.state.now += 29_999
+	assert.equal(await f.review(f.input(102)), false)
+	assert.equal(f.bans.length, 1)
+	f.state.now += 1
+	fail = false
+	assert.equal(await f.review(f.input(103)), true)
+	assert.equal(f.bans.length, 2)
+	assert.deepEqual(f.records, [
+		["ban", 103],
+		["delete", 103],
+	])
 })

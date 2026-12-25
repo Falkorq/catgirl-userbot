@@ -87,6 +87,8 @@ type RoomPolicy = {
 	silentSelfWarn?: boolean
 	ignoredBotCommands?: string[]
 	banMarkedPersonalChannel?: boolean
+	markedChannelTitle?: string
+	markedAuthorBio?: string
 }
 
 async function start(
@@ -135,7 +137,7 @@ async function start(
 		id: bigInt(88776655),
 		broadcast: true,
 		accessHash: bigInt(-987),
-		title: "Фото 18+",
+		title: roomPolicy.markedChannelTitle ?? "Фото 18+",
 		photo: new Api.ChatPhotoEmpty(),
 		date: 1,
 	})
@@ -359,6 +361,9 @@ async function start(
 					fullUser: new Api.UserFull({
 						id: bannedAuthor.id,
 						personalChannelId: markedChannel.id,
+						...(roomPolicy.markedAuthorBio !== undefined
+							? { about: roomPolicy.markedAuthorBio }
+							: {}),
 						settings: new Api.PeerSettings({}),
 						notifySettings: new Api.PeerNotifySettings({}),
 						commonChatsCount: 1,
@@ -1208,6 +1213,81 @@ it("skips personal channel checks for ordinary group talk and trusted commenters
 	assert.deepEqual(staffActions, [])
 	assert.deepEqual(deletions, [])
 	assert.deepEqual((await moderationStore()).history, [])
+})
+
+it("removes comments from NSFW and VPN spam-bot channels without a model turn", async (t) => {
+	for (const [title, bio] of [
+		["ИИ РАЗДЕНЕТ 👀", "Эксперт в своей области. Делюсь практическим опытом."],
+		["твоя похотливая дырка", ""],
+		["Byte VPN | попробуй", "для телефона, ноутбука и планшета"],
+		["Byte VPN ⚡ 10 дней бесплатно", "для телефона, ноутбука и планшета"],
+	]) {
+		const {
+			push,
+			checkpoint,
+			profileCalls,
+			staffActions,
+			deletions,
+			turns,
+			rows,
+			moderationStore,
+		} = await startModeratedDiscussion(t, {
+			banMarkedPersonalChannel: true,
+			markedChannelTitle: title,
+			markedAuthorBio: bio,
+		})
+		const id = await push(17, "Звучит мило", replyTo(70))
+		await checkpoint(id)
+		assert.deepEqual(profileCalls, ["users.GetFullUser", "channels.GetChannels"], title)
+		assert.deepEqual(staffActions, ["ban", `delete ${id}`], title)
+		assert.deepEqual(deletions, [id], title)
+		assert.equal(rows?.has(id), false, title)
+		assert.deepEqual(turns, [], title)
+		const history = (await moderationStore()).history
+		assert.equal(history[0]?.action, "ban", title)
+		assert.equal(history[0]?.targetId, "17", title)
+		assert.equal(history[0]?.actorId, "yuki", title)
+		assert.match(history[0]?.reason ?? "", /привязанного канала|спам-бот/u, title)
+	}
+})
+
+it("lets comments from normal channels and ordinary 18+ bios continue as regular turns", async (t) => {
+	for (const [title, bio] of [
+		["Nyan канал", "Мой блог об аниме"],
+		["Astrea | Аниме Новости", "Мне 18+"],
+		["Художник | Арт", "18+ арт"],
+		["Как настроить VPN", "для телефона, ноутбука и планшета"],
+	]) {
+		const { push, checkpoint, profileCalls, staffActions, deletions, turns, rows } =
+			await startModeratedDiscussion(t, {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: title,
+				markedAuthorBio: bio,
+			})
+		const id = await push(17, "Юки, мне понравилась рисовка", replyTo(70))
+		await checkpoint(id)
+		assert.deepEqual(profileCalls, ["users.GetFullUser", "channels.GetChannels"], title)
+		assert.deepEqual(staffActions, [], title)
+		assert.deepEqual(deletions, [], title)
+		assert.equal(rows?.has(id), true, title)
+		assert.equal(turns.length, 1, title)
+	}
+})
+
+it("does not auto-warn or auto-mute for three ordinary adjective phrases", async (t) => {
+	const { inbound, turns, staffActions, sent, moderationStore } = await startModeratedDiscussion(
+		t,
+		{},
+	)
+	await inbound(17, "тупой вопрос")
+	await inbound(17, "тупой баг")
+	await inbound(17, "конченый день")
+	assert.equal(turns.length, 3)
+	assert.deepEqual(staffActions, [])
+	assert.deepEqual(sent, [])
+	const store = await moderationStore()
+	assert.deepEqual(store.records, {})
+	assert.deepEqual(store.history, [])
 })
 
 const staffPolicy: RoomPolicy = {

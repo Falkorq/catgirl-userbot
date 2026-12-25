@@ -1,0 +1,102 @@
+// Deterministic classifier for spam-bot profiles (NSFW promo and VPN ads).
+// It inspects only the linked channel title and the profile bio, never the
+// comment text or username. The vocabulary is deliberately bounded so ordinary
+// age/hobby bios and normal topic channels stay clear.
+
+const INVISIBLE = /[\u00ad\u200b-\u200f\u2060\ufeff]/gu
+
+function normalize(text: string | null | undefined): string {
+	return (text ?? "")
+		.normalize("NFKC")
+		.replace(INVISIBLE, "")
+		.toLowerCase()
+		.replaceAll("ё", "е")
+		.replace(/\s+/gu, " ")
+		.trim()
+}
+
+// Explicit adult promo vocabulary. Stems are anchored at a word start and may
+// carry Cyrillic endings ("похотливая", "шлюхобот", "разденет").
+const NSFW_UNDRESS = String.raw`(?<![\p{L}])разде(?:нет|ну|нешь|нете|нут|нь|ньте|ть|ться|ва(?:ет|ю|ют|й|йте|ть|ться)?)(?![\p{L}])`
+const NSFW_STEMS = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:порн|шлю[хш]|похотлив|мастурб|вебкам|проститут|эскортниц|хентай|сиськ|сисек|дроч|onlyfans|porn|hentai|undress)\p{L}*`,
+		NSFW_UNDRESS,
+		String.raw`(?<![\p{L}])раздет\p{L}*\s+(?:девушк|девчонк|баб|телок|телк|мужик|парн|фото|видео)\p{L}*`,
+		String.raw`(?<![\p{L}])only\s*fans(?![\p{L}])`,
+		String.raw`(?<![\p{L}])nudes?(?![\p{L}])`,
+		String.raw`(?<![\p{L}])(?:голых|голые|голая|голую|голой)\s+(?:девушк|девчонк|баб|телок|телк|мамк|фото|видео|слив)\p{L}*`,
+		String.raw`(?<![\p{L}])(?:секс|интим|эрот)[- ]?бот\p{L}*`,
+		String.raw`(?:18\s*\+|nsfw)[- ]?бот\p{L}*`,
+		String.raw`(?<![\p{L}])бот\p{L}*\s*(?:18\s*\+|nsfw)`,
+	].join("|"),
+	"u",
+)
+
+// Bio-only checks are deliberately narrower than channel-title checks: an
+// anime fan with "люблю хентай" in a bio is not a spam bot. Unambiguous adult
+// promo is matched directly; generic adult words need promo/bot context.
+const NSFW_BIO_STRONG = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:шлю[хш]|похотлив|вебкам|проститут|эскортниц|onlyfans)\p{L}*`,
+		String.raw`(?<![\p{L}])only\s*fans(?![\p{L}])`,
+		NSFW_UNDRESS,
+		String.raw`(?:18\s*\+|nsfw)[- ]?бот\p{L}*`,
+		String.raw`(?<![\p{L}])бот\p{L}*\s*(?:18\s*\+|nsfw)`,
+	].join("|"),
+	"u",
+)
+const NSFW_BIO_OTHER = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:порн|мастурб|хентай|сиськ|сисек|дроч|porn|hentai|undress)\p{L}*`,
+		String.raw`(?<![\p{L}])nudes?(?![\p{L}])`,
+		String.raw`(?<![\p{L}])(?:голых|голые|голая|голую|голой)\s+(?:девушк|девчонк|баб|телок|телк|мамк|фото|видео|слив)\p{L}*`,
+	].join("|"),
+	"u",
+)
+const NSFW_BIO_PROMO =
+	/(?<![\p{L}])(?:18\s*\+|nsfw|бот|канал|чат|сайт|пиши(?:те)?|жми(?:те)?|переходи(?:те)?|заходи(?:те)?|подпиш|бесплатн|попробуй|промокод|ссылк|t\.me|@[a-z0-9_]{3,}|только для взрослых|знакомств|услуг|досуг)\p{L}*|🔞/u
+
+// Softer adult words only count in a channel title with promo context, so a
+// normal art or sex-education channel is not flagged by a single stem.
+const NSFW_TITLE_EXTRA = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:секс|интим|эрот)\p{L}*\s*[- ]?\s*(?:бот|чат|знакомств|видео|фото|услуг|досуг|массаж|игрушк|онлайн|стрим|клуб|шоп)\p{L}*`,
+		String.raw`(?<![\p{L}])слив\p{L}*\s+(?:голых|голые|приват|порн|эрот|интим|18\s*\+|девуш|телок|фото|видео)\p{L}*`,
+		String.raw`(?<![\p{L}])sex[- ]?(?:bot|chat|cam|video|dating|porn)\p{L}*`,
+	].join("|"),
+	"u",
+)
+
+const VPN = /(?<![\p{L}\p{N}])(?:vpn|впн)(?![\p{L}\p{N}])/u
+
+const VPN_PROMO = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:бесплатн\p{L}*|попробуй(?:те)?|промокод\p{L}*|подписк\p{L}*|подписаться|подпишись|подписывайся|подписывайтесь|тариф\p{L}*|скидк\p{L}*|бонус\p{L}*|пробн\p{L}*|халяв\p{L}*|даром|жми(?:те)?|переходи(?:те)?|заходи(?:те)?|подключайся|подключайтесь|пиши(?:те)?|trial|free)(?![\p{L}])`,
+		String.raw`\d+\s*(?:дн\p{L}*|день|сут\p{L}*|месяц\p{L}*|недел\p{L}*|лет|год\p{L}*)`,
+	].join("|"),
+	"u",
+)
+
+/** True when a profile bio alone is unambiguous NSFW or VPN spam promo. */
+export function spamBotBio(bio?: string | null): boolean {
+	const text = normalize(bio)
+	if (!text) return false
+	if (NSFW_BIO_STRONG.test(text)) return true
+	if (NSFW_BIO_OTHER.test(text) && NSFW_BIO_PROMO.test(text)) return true
+	return VPN.test(text) && VPN_PROMO.test(text)
+}
+
+/**
+ * True when a linked channel title (optionally with the profile bio) matches a
+ * spam-bot pattern. A VPN mention needs promo wording in the title or bio:
+ * "VPN обсуждение" stays clear while "Byte VPN | попробуй" is flagged.
+ */
+export function spamBotChannel(title: string, bio?: string | null): boolean {
+	const name = normalize(title)
+	const about = normalize(bio)
+	if (name && (NSFW_STEMS.test(name) || NSFW_TITLE_EXTRA.test(name))) return true
+	if (name && VPN.test(name) && (VPN_PROMO.test(name) || (!!about && VPN_PROMO.test(about))))
+		return true
+	return !!about && spamBotBio(about)
+}

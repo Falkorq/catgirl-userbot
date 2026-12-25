@@ -3,7 +3,7 @@ import { it, type TestContext } from "node:test"
 import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { peerCache } from "../peer-cache.js"
-import { type PersonalChannelExtra, readPersonalChannel } from "../personal-channel.js"
+import { markedTitle, type PersonalChannelExtra, readPersonalChannel } from "../personal-channel.js"
 
 const id = bigInt(17)
 const linkedId = bigInt("9000000102")
@@ -210,7 +210,7 @@ it("propagates original flood waits to the account owner without retrying", asyn
 
 it("can confirm a marked bio only after an identical complete profile reread", async (t) => {
 	const f = fixture(t, "обычный канал")
-	f.state.profile.fullUser = full({ about: "личный блог 18+" })
+	f.state.profile.fullUser = full({ about: "личный блог nsfw 18+" })
 	const sources: string[] = []
 	assert.equal(
 		await f.read("17", { bio: true, onSource: (source) => sources.push(source) }),
@@ -219,7 +219,8 @@ it("can confirm a marked bio only after an identical complete profile reread", a
 	assert.deepEqual(sources, ["bio"])
 	assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "users.GetFullUser"])
 	f.state.beforeProfile = () => {
-		if (f.state.profileReads === 2) f.state.profile.fullUser = full({ about: "подменённый 18+" })
+		if (f.state.profileReads === 2)
+			f.state.profile.fullUser = full({ about: "подменённый nsfw 18+" })
 	}
 	f.state.profileReads = 0
 	assert.equal(await f.read("17", { bio: true }), "unknown")
@@ -285,7 +286,7 @@ it("checks a real avatar last and confirms its photo id without accepting a pers
 it("does not let an incomplete, substituted or personal profile pass bio confirmation", async (t) => {
 	for (const mutate of [
 		(data: ReturnType<typeof fixture>["state"]) => {
-			data.profile.fullUser = full({ id: bigInt(18), about: "18+" })
+			data.profile.fullUser = full({ id: bigInt(18), about: "nsfw 18+" })
 		},
 		(data: ReturnType<typeof fixture>["state"]) => {
 			data.profile.users = [user({ id: bigInt(18) })]
@@ -304,16 +305,109 @@ it("does not let an incomplete, substituted or personal profile pass bio confirm
 		},
 		(data: ReturnType<typeof fixture>["state"]) => {
 			data.profile.fullUser = full({
-				about: "18+",
+				about: "nsfw 18+",
 				personalPhoto: new Api.PhotoEmpty({ id: bigInt(5) }),
 			})
 		},
 	]) {
 		const f = fixture(t, "обычный канал")
-		f.state.profile.fullUser = full({ about: "18+" })
+		f.state.profile.fullUser = full({ about: "nsfw 18+" })
 		f.state.beforeProfile = () => {
 			if (f.state.profileReads === 2) mutate(f.state)
 		}
 		assert.equal(await f.read("17", { bio: true }), "unknown")
+	}
+})
+
+it("requires unambiguous NSFW context for an 18+ bio badge", () => {
+	for (const bio of [
+		"Мне 18+",
+		"18+ студент",
+		"18+ игры",
+		"18+ арт",
+		"художник 18+ арт",
+		"18+ арт | comms",
+		"18+ лет",
+		"18+ часов",
+		"24/7",
+		"NSFW",
+		"nsfw artist, node 18+",
+		"nsfw, 18+ лет",
+	]) {
+		assert.equal(markedTitle(bio, "bio"), false, bio)
+	}
+	for (const bio of [
+		"🔞",
+		"блог 🔞",
+		"nsfw 18+",
+		"порно 18+",
+		"18+ только для взрослых",
+		"слив 18+",
+		"художник 18+ nsfw",
+	]) {
+		assert.equal(markedTitle(bio, "bio"), true, bio)
+	}
+	// Channel titles keep the literal badge rule.
+	assert.equal(markedTitle("Фото 18+", "channel"), true)
+	assert.equal(markedTitle("18+ арт", "channel"), true)
+	assert.equal(markedTitle("котики", "channel"), false)
+})
+
+it("leaves ordinary 18+ bios clear without asking for a second profile read", async (t) => {
+	for (const about of ["Мне 18+", "18+ студент", "18+ игры", "18+ арт"]) {
+		const f = fixture(t)
+		f.state.linked = false
+		f.state.profile.fullUser = full({ about, personalChannelId: undefined })
+		assert.equal(await f.read("17", { bio: true }), "clear", about)
+		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser"], about)
+	}
+})
+
+it("marks linked NSFW and VPN spam-bot channels and keeps normal channels clear", async (t) => {
+	for (const [title, about] of [
+		["ИИ РАЗДЕНЕТ 👀", "Эксперт в своей области. Делюсь практическим опытом."],
+		["твоя похотливая дырка", ""],
+		["Byte VPN | попробуй", "для телефона, ноутбука и планшета"],
+		["Byte VPN ⚡ 10 дней бесплатно", "для телефона, ноутбука и планшета"],
+	]) {
+		const f = fixture(t, title)
+		f.state.profile.fullUser = full({ about })
+		const sources: string[] = []
+		assert.equal(
+			await f.read("17", { bio: true, onSource: (source) => sources.push(source) }),
+			"marked",
+			title,
+		)
+		assert.deepEqual(sources, ["channel"], title)
+		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "channels.GetChannels"], title)
+	}
+	for (const [title, about] of [
+		["Nyan канал", "Мой блог об аниме"],
+		["Astrea | Аниме Новости", "Мне 18+"],
+		["Художник | Арт", "18+ арт"],
+		["Python | Разработка", "18+ студент"],
+		["Как настроить VPN", "для телефона, ноутбука и планшета"],
+		["Про VPN и безопасность", "VPN обсуждение"],
+	]) {
+		const f = fixture(t, title)
+		f.state.profile.fullUser = full({ about })
+		assert.equal(await f.read("17", { bio: true }), "clear", title)
+		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "channels.GetChannels"], title)
+	}
+})
+
+it("confirms a clear NSFW or VPN spam bio only after an identical reread", async (t) => {
+	for (const about of ["порно 18+", "твоя похотливая дырка", "Byte VPN ⚡ 10 дней бесплатно"]) {
+		const f = fixture(t, "обычный канал")
+		f.state.linked = false
+		f.state.profile.fullUser = full({ about, personalChannelId: undefined })
+		const sources: string[] = []
+		assert.equal(
+			await f.read("17", { bio: true, onSource: (source) => sources.push(source) }),
+			"marked",
+			about,
+		)
+		assert.deepEqual(sources, ["bio"], about)
+		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "users.GetFullUser"], about)
 	}
 })

@@ -29,7 +29,6 @@ export const MODERATION_ALLOWED_ACTIONS = [
 	"kick-user",
 	"delete-message",
 	"get-my-role",
-	"get-admin-log",
 ] as const
 
 export type ModerationAction = (typeof MODERATION_ALLOWED_ACTIONS)[number]
@@ -794,31 +793,6 @@ export function buildScopedActionCall(params: {
 				confirm: false,
 			}
 		}
-		case "get-admin-log": {
-			assertScopedChat(args, chatId, actionKey)
-			const rawLimit = args.limit ?? args.count
-			const numericLimit =
-				typeof rawLimit === "number"
-					? rawLimit
-					: typeof rawLimit === "string" && rawLimit.trim()
-						? Number(rawLimit)
-						: Number.NaN
-			const limit = Number.isFinite(numericLimit)
-				? Math.min(100, Math.max(1, Math.floor(numericLimit)))
-				: 20
-			const rawQuery = typeof args.q === "string" ? args.q : args.query
-			const q =
-				typeof rawQuery === "string" && rawQuery.trim() ? rawQuery.trim().slice(0, 200) : undefined
-			const mcpArgs: Record<string, unknown> = { chatId, limit }
-			if (q) mcpArgs.q = q
-			return {
-				kind: "mcp",
-				action: actionKey,
-				mcpAction: "telegram-get-admin-log",
-				args: mcpArgs,
-				confirm: false,
-			}
-		}
 	}
 }
 
@@ -955,7 +929,6 @@ export function describeScopedModerationHelp(): string {
 		"- delete-message: delete messages authored by the triggering sender in this chat (destructive; confirm=true required).",
 		"- download-file: download an attachment/document from a message in this chat to <workspace>/.yuki/downloads (messageId required).",
 		"- get-my-role: read Yuki's role in this chat.",
-		"- get-admin-log: read recent admin log events for this chat.",
 		"Not available in this turn: sending messages, history reads, other chats, account/profile/privacy changes, unban/admin/permission tools.",
 		`Protected users can never be warned, banned, kicked or deleted: owner, all trusted IDs, Yuki/self, and any Telegram admin.`,
 		"Never say a warn/ban/kick/mute succeeded unless this tool returned success. Unverified profile suspicions need manual review. The plugin applies any verified linked-channel policy separately.",

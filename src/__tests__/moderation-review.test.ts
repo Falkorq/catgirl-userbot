@@ -162,12 +162,46 @@ describe("conservative moderation review in a quiet group", () => {
 	})
 
 	it("reviews high-confidence standalone abuse without requiring an explicit addressee", () => {
-		for (const text of ["пошёл нахуй", "иди убейся", "ебанашка", "тупая", "ИДИОТИЯ"]) {
+		for (const text of ["пошёл нахуй", "иди убейся", "ебанашка", "ИДИОТИЯ"]) {
 			assert.equal(shouldReviewForModeration(text), true, text)
 			assert.equal(isStandaloneSevereAbuse(text), true, text)
 		}
 		for (const text of ["мразь", "дура", "мама твоя", "ты дура?"]) {
 			assert.equal(shouldReviewForModeration(text), false, text)
+		}
+	})
+
+	it("never auto-warns for ordinary adjective phrases with no explicit addressee", () => {
+		for (const text of [
+			"тупой вопрос",
+			"тупой баг",
+			"тупая игра",
+			"конченый день",
+			"тупой",
+			"тупая",
+			"конченый",
+			"тупой баг в боте",
+			"Тупой вопрос, но всё же",
+		]) {
+			assert.equal(isStandaloneSevereAbuse(text), false, text)
+			assert.equal(shouldReviewForModeration(text), true, text)
+		}
+	})
+
+	it("keeps the deterministic severe path to explicit addressee or second-person insults", () => {
+		for (const text of [
+			"ты тупой",
+			"Ты конченый!",
+			"@someone, ты тупой",
+			"Эй, ты — конченый ублюдок",
+			"@someone ты просто тупая",
+			"ТЫ ТУПОЙ ДЕБИЛ!!!",
+		]) {
+			assert.equal(shouldReviewForModeration(text), true, text)
+			assert.equal(isStandaloneSevereAbuse(text), true, text)
+		}
+		for (const text of ["ты тупой вопрос задал", "у тебя тупой баг", "он тупой", "она тупая"]) {
+			assert.equal(isStandaloneSevereAbuse(text), false, text)
 		}
 	})
 

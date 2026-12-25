@@ -14,6 +14,9 @@ export function profilePolicy(cfg: PluginConfig, chat: string, sender: string) {
 	)
 }
 
+const MAX_ACTIVE_PROFILE_LOOKUPS = 4
+const MAX_WAITING_PROFILE_LOOKUPS = 8
+
 type Review = {
 	client: TelegramClient
 	accountId: string
@@ -39,11 +42,26 @@ type Review = {
 export function createProfileModerator(now = Date.now) {
 	const recent = new Map<string, { until: number; handled: boolean; confirmedId?: number }>()
 	const busy = new Map<string, Promise<boolean>>()
+	const waiters: Array<() => void> = []
+	let active = 0
 	let resume = 0
 	function remember(key: string, handled: boolean, duration: number, confirmedId?: number) {
 		recent.delete(key)
 		recent.set(key, { until: now() + duration, handled, confirmedId })
 		if (recent.size > 1024) recent.delete(recent.keys().next().value!)
+	}
+	async function acquire() {
+		while (active >= MAX_ACTIVE_PROFILE_LOOKUPS) {
+			if (waiters.length >= MAX_WAITING_PROFILE_LOOKUPS) return false
+			await new Promise<void>((resolve) => waiters.push(resolve))
+		}
+		active++
+		return true
+	}
+	function release() {
+		active--
+		const next = waiters.shift()
+		if (next) next()
 	}
 	async function remove(p: Review, retry: boolean) {
 		const { spam, chatId, senderId, message: m } = p
@@ -66,12 +84,22 @@ export function createProfileModerator(now = Date.now) {
 			if (result.status !== "unverified") break
 		}
 	}
+	async function cachedOutcome(p: Review, key: string): Promise<boolean | undefined> {
+		const cached = recent.get(key)
+		if (!cached || cached.until <= now()) return
+		if (
+			cached.confirmedId &&
+			cached.confirmedId !== p.message.id &&
+			now() - p.message.date * 1000 < 90_000
+		)
+			await remove(p, false)
+		return cached.handled
+	}
 	async function review(p: Review, key: string) {
 		const { client, chatId, accountId, senderId, message: m, spam } = p
 		const valid = () =>
 			p.allowed() && now() - m.date * 1000 < 90_000 && m.date * 1000 <= now() + 15_000
-		let writing = false
-		let marked = false
+		let confirmed = false
 		let stage = "profile"
 		try {
 			if (!valid() || !spam.matches(chatId, senderId, m)) return false
@@ -89,10 +117,9 @@ export function createProfileModerator(now = Date.now) {
 				remember(key, false, verdict === "clear" ? 5 * 60_000 : 30_000)
 				return false
 			}
-			marked = true
 			if (!valid()) {
 				p.diagnose?.("expired")
-				return true
+				return false
 			}
 			stage = "peer"
 			const peer = await resolveHistoryPeer(client, accountId, chatId)
@@ -138,15 +165,16 @@ export function createProfileModerator(now = Date.now) {
 				author.deleted ||
 				author.self ||
 				author.min ||
-				!isOrdinaryMember ||
-				!valid()
+				!isOrdinaryMember
 			) {
 				p.diagnose?.("not-ordinary")
 				return true
 			}
-			// The write is bound to the two exact peers checked above. A lost acknowledgement
-			// must not fall through into a second model-driven moderation turn.
-			writing = true
+			if (!valid()) {
+				p.diagnose?.("expired")
+				return false
+			}
+			// The write is bound to the two exact peers checked above.
 			stage = "ban"
 			await client.invoke(
 				new Api.channels.EditBanned({
@@ -156,6 +184,7 @@ export function createProfileModerator(now = Date.now) {
 				}),
 			)
 			remember(key, true, 180_000, m.id)
+			confirmed = true
 			p.diagnose?.("ban-confirmed")
 			stage = "cleanup"
 			await p.record("ban", m.id, evidence).catch(() => {})
@@ -165,12 +194,12 @@ export function createProfileModerator(now = Date.now) {
 			const seconds = Number((error as { seconds?: number } | null)?.seconds)
 			p.diagnose?.(seconds > 0 ? "rate-limit" : `${stage}-failed`)
 			if (Number.isFinite(seconds) && seconds > 0) resume = now() + 1000 * (seconds + 1)
-			if (writing) {
-				remember(key, true, 30_000)
-				return true
-			}
+			if (confirmed) return true
+			// A transient read/reread failure or an unconfirmed write must not
+			// swallow the comment as handled: it still gets a normal turn. The
+			// short negative cache avoids retrying an uncertain write immediately.
 			remember(key, false, 30_000)
-			return marked
+			return false
 		}
 	}
 	return async (p: Review) => {
@@ -185,20 +214,46 @@ export function createProfileModerator(now = Date.now) {
 			return false
 		const key = [p.accountId, chatId, senderId].join(":")
 		const prior = busy.get(key)
-		if (prior) await prior
-		const cached = recent.get(key)
-		if (cached && cached.until > now()) {
-			if (cached.confirmedId && cached.confirmedId !== m.id && now() - m.date * 1000 < 90_000)
-				await remove(p, false)
-			return cached.handled
+		if (prior) {
+			const outcome = await prior
+			return (await cachedOutcome(p, key)) ?? outcome
 		}
-		if (prior) return prior
-		if (now() < resume || busy.size >= 4) {
-			p.diagnose?.(now() < resume ? "backoff" : "busy")
+		const cachedBefore = await cachedOutcome(p, key)
+		if (cachedBefore !== undefined) return cachedBefore
+		if (now() < resume) {
+			p.diagnose?.("backoff")
 			return false
 		}
-		const run = review(p, key).finally(() => busy.delete(key))
-		busy.set(key, run)
-		return run
+		if (!(await acquire())) {
+			p.diagnose?.("busy")
+			return false
+		}
+		try {
+			const raced = busy.get(key)
+			if (raced) {
+				const outcome = await raced
+				return (await cachedOutcome(p, key)) ?? outcome
+			}
+			const cachedAfter = await cachedOutcome(p, key)
+			if (cachedAfter !== undefined) return cachedAfter
+			const racedAgain = busy.get(key)
+			if (racedAgain) {
+				const outcome = await racedAgain
+				return (await cachedOutcome(p, key)) ?? outcome
+			}
+			if (now() < resume) {
+				p.diagnose?.("backoff")
+				return false
+			}
+			const run = review(p, key)
+			busy.set(key, run)
+			try {
+				return await run
+			} finally {
+				if (busy.get(key) === run) busy.delete(key)
+			}
+		} finally {
+			release()
+		}
 	}
 }

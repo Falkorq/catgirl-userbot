@@ -16,6 +16,7 @@ import {
 	createEmptyModerationStore,
 	describeScopedModerationHelp,
 	loadModerationStore,
+	MODERATION_ALLOWED_ACTIONS,
 	MODERATION_WARN_THRESHOLD,
 	MODERATION_WARN_TTL_MS,
 	markWarnMuted,
@@ -234,7 +235,7 @@ describe("scoped moderation action validation", () => {
 		assert.equal(buildScopedActionCall({ action: "get-my-role", args: {}, scope }).kind, "mcp")
 	})
 
-	it("restricts delete-message ids and canonicalizes get-admin-log args", () => {
+	it("restricts delete-message ids and refuses admin log on the scoped moderation route", () => {
 		const del = buildScopedActionCall({
 			action: "delete-message",
 			args: { messageIds: [10, "11", 10] },
@@ -282,21 +283,19 @@ describe("scoped moderation action validation", () => {
 			/current chat/,
 		)
 
-		const log = buildScopedActionCall({
-			action: "get-admin-log",
-			args: { limit: 500, query: "  spam  " },
-			scope,
-		})
-		assert.deepEqual(log.kind === "mcp" ? log.args : null, {
-			chatId: GROUP_1,
-			limit: 100,
-			q: "spam",
-		})
-		const logDefault = buildScopedActionCall({ action: "get-admin-log", args: {}, scope })
-		assert.deepEqual(logDefault.kind === "mcp" ? logDefault.args : null, {
-			chatId: GROUP_1,
-			limit: 20,
-		})
+		for (const action of ["get-admin-log", "telegram-get-admin-log"]) {
+			assert.throws(
+				() => buildScopedActionCall({ action, args: { limit: 20 }, scope }),
+				/not available in group moderation mode/,
+				action,
+			)
+			assert.equal(
+				(MODERATION_ALLOWED_ACTIONS as readonly string[]).includes(action),
+				false,
+				action,
+			)
+		}
+		assert.equal((MODERATION_ALLOWED_ACTIONS as readonly string[]).includes("get-my-role"), true)
 	})
 
 	it("blocks every non-moderation action in scoped mode", () => {
@@ -523,16 +522,10 @@ describe("moderation restrict specs and help text", () => {
 
 	it("describes the scoped surface and injected group note", () => {
 		const help = describeScopedModerationHelp()
-		for (const action of [
-			"warn",
-			"ban-user",
-			"kick-user",
-			"delete-message",
-			"get-my-role",
-			"get-admin-log",
-		]) {
+		for (const action of ["warn", "ban-user", "kick-user", "delete-message", "get-my-role"]) {
 			assert.ok(help.includes(action), action)
 		}
+		assert.doesNotMatch(help, /get-admin-log|admin log/u)
 		assert.match(help, /confirm=true/)
 		assert.match(help, /all trusted IDs/)
 		assert.match(help, /Never say a warn\/ban\/kick\/mute succeeded/)

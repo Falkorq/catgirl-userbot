@@ -104,11 +104,17 @@ const COMPOUND_ABUSE =
 // addressee. Mild insults remain contextual so a joke or quoted speech does
 // not open a moderation turn.
 const STANDALONE_ABUSE =
-	/^(?:пош(?:е|ё)л[аи]? нахуй|иди убейся|сдохни|ебанашк[аиу]|идиоти[яе]|туп(?:ой|ая|ое)|кончен(?:ый|ая|ое))(?:!|[. ]|$)/u
+	/^(?:пош(?:е|ё)л[аи]? нахуй|иди убейся|сдохни|ебанашк[аиу]|идиоти[яе])(?:!|[. ]|$)/u
+// Adjectives such as "тупой" or "конченый" describe things as often as people
+// ("тупой вопрос", "конченый день"). They stay in contextual review, never in
+// the deterministic warn path without an explicit addressee.
+const REVIEW_ONLY_ABUSE = /^(?:туп(?:ой|ая|ое)|кончен(?:ый|ая|ое))(?:!|[. ]|$)/u
+const ADDRESSED_SEVERE =
+	/^(?:эй )?(?:@[a-z][a-z0-9_]{3,31} (?:ты )?|ты )(?:просто )?(?:туп(?:ой|ая|ое)|кончен(?:ый|ая|ое)|ебан(?:ый|ая|ое))(?: (?:урод(?:ина)?|дебил(?:ка)?|идиот(?:ка)?|мразь|ублюдок|чмо|гнида|тварь))?$/u
 
 export function isStandaloneSevereAbuse(text: string): boolean {
 	const item = candidate(text)
-	return !!item && STANDALONE_ABUSE.test(item.words)
+	return !!item && (STANDALONE_ABUSE.test(item.words) || ADDRESSED_SEVERE.test(item.words))
 }
 
 export function shouldReviewForModeration(text: string): boolean {
@@ -116,7 +122,8 @@ export function shouldReviewForModeration(text: string): boolean {
 	if (!item) return false
 	const { raw, withoutLinks, words } = item
 	if (explicitPitch(words, raw, withoutLinks)) return true
-	if (STANDALONE_ABUSE.test(words)) return true
+	if (STANDALONE_ABUSE.test(words) || ADDRESSED_SEVERE.test(words) || REVIEW_ONLY_ABUSE.test(words))
+		return true
 	const predicate = words.replace(ADDRESSEE, "")
 	if (predicate !== words && (DIRECT_ABUSE.test(predicate) || COMPOUND_ABUSE.test(predicate)))
 		return true

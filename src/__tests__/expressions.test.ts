@@ -377,9 +377,12 @@ it("blocks whole distress words without matching them inside unrelated words", (
 		["у меня болит голова", "ой"],
 		["мой кот в больнице", "ой"],
 		["у меня горе", "ой"],
+		["он горевал весь вечер", "ой"],
 		["у него умер кот", "ой"],
 		["всё плохо", "ой"],
 		["мне плохо", "ой"],
+		["у меня плохой день", "ахах"],
+		["у меня плохая неделя", "ахах"],
 	] as const)
 		assert.equal(suitablePair(input, answer), false, input)
 })

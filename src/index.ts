@@ -189,10 +189,12 @@ import {
 } from "./group-operations.js"
 import {
 	downloadMediaBuffer,
-	normalizeChatText,
+	formatChatBubbles,
+	formatChatParts,
+	formatChatText,
+	mergeFormattedParts,
 	sendMediaReply,
 	sendTextReply,
-	splitChatTextParts,
 } from "./handler.js"
 import { filterHistory, obsoleteClaim } from "./history-filter.js"
 import {
@@ -236,7 +238,7 @@ import {
 	normalizeThreadId,
 	resolveFileNameFromUrl,
 	splitCaption,
-	splitTextForTelegram,
+	splitFormattedTextForTelegram,
 } from "./media.js"
 import { guardMediaPreflight } from "./media-preflight.js"
 import {
@@ -1389,18 +1391,22 @@ async function sendTelegramText(ctx: {
 }): Promise<SendResult> {
 	const target = parseTelegramTarget(ctx.to)
 	if (!target) throw new Error("[telegram-userbot] Invalid Telegram target")
-	const parts = ctx.formattingEntities
-		? [ctx.text]
+	const parts: Array<{ text: string; entities: Api.TypeMessageEntity[] }> = ctx.formattingEntities
+		? [{ text: ctx.text, entities: ctx.formattingEntities }]
 		: ctx.splitParts
-			? splitChatTextParts(ctx.text)
-			: [normalizeChatText(ctx.text)]
-	const chunks: Array<{ text: string; firstOfPart: boolean }> = []
+			? formatChatBubbles(ctx.text)
+			: [formatChatText(ctx.text)]
+	const chunks: Array<{
+		text: string
+		entities: Api.TypeMessageEntity[]
+		firstOfPart: boolean
+	}> = []
 	for (const part of parts) {
-		for (const [index, chunk] of (ctx.formattingEntities
+		const pieces = ctx.formattingEntities
 			? [part]
-			: splitTextForTelegram(part)
-		).entries()) {
-			chunks.push({ text: chunk, firstOfPart: index === 0 })
+			: splitFormattedTextForTelegram(part.text, part.entities)
+		for (const [index, chunk] of pieces.entries()) {
+			chunks.push({ text: chunk.text, entities: chunk.entities, firstOfPart: index === 0 })
 		}
 	}
 	if (chunks.length === 0) {
@@ -1430,7 +1436,7 @@ async function sendTelegramText(ctx: {
 				let sent: Api.Message
 				try {
 					sent = await sendTextReply(client, config, target.chatId, chunk.text, {
-						formattingEntities: ctx.formattingEntities,
+						formattingEntities: chunk.entities,
 						replyToMessageId: comment ?? (index === 0 ? parseNumericId(ctx.replyToId) : undefined),
 						peer,
 						threadId: comment ? undefined : ctx.threadId,
@@ -1521,9 +1527,10 @@ async function sendTelegramMedia(ctx: {
 			}
 
 			if (captionPlan.overflow) {
-				for (const chunk of splitTextForTelegram(captionPlan.overflow)) {
+				for (const chunk of formatChatParts(captionPlan.overflow, { splitParts: false })) {
 					try {
-						await sendTextReply(client, config, target.chatId, chunk, {
+						await sendTextReply(client, config, target.chatId, chunk.text, {
+							formattingEntities: chunk.entities,
 							signal: ctx.signal,
 							peer,
 							replyToMessageId: comment,
@@ -8200,12 +8207,22 @@ export const createGatewayAdapter = (
 												const oneGreeting = checkIn && messages.length > 1
 												const formatted =
 													post && !post.waiting ? postParts(post, outgoing) : undefined
+												const prepared =
+													!formatted && pacer && !oneGreeting
+														? (() => {
+																const bubbles = formatChatBubbles(outgoing)
+																const planned = pacer.planParts(
+																	bubbles.map((bubble) => bubble.text),
+																)
+																return mergeFormattedParts(bubbles, planned).flatMap((part) =>
+																	splitFormattedTextForTelegram(part.text, part.entities),
+																)
+															})()
+														: undefined
 												const parts = formatted
 													? formatted.map((chunk) => chunk.text)
-													: pacer && !oneGreeting
-														? pacer
-																.planParts(splitChatTextParts(outgoing))
-																.flatMap((part) => splitTextForTelegram(part))
+													: prepared
+														? prepared.map((chunk) => chunk.text)
 														: [outgoing]
 												const interruptible =
 													!post &&
@@ -8247,7 +8264,11 @@ export const createGatewayAdapter = (
 														silent: payloadMeta.silent,
 														signal: combinedSignal,
 														splitParts: !formatted && !pacer && !oneGreeting,
-														formattingEntities: formatted?.[index].entities,
+														formattingEntities: formatted
+															? formatted[index]!.entities
+															: prepared?.[index]?.entities.length
+																? prepared[index]!.entities
+																: undefined,
 														paced: !!pacer,
 													})
 													if (sent.messageId !== "noop") {

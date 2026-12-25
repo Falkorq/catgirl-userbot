@@ -319,30 +319,48 @@ interface FenceBlock {
 	start: number
 	bodyStart: number
 	lang: string
+	/** Blockquote prefix (for example `> `) that every quoted fence line carries. */
+	prefix: string
 	closeStart: number | null
 	end: number
 }
 
-function scanFenceBlocks(text: string): FenceBlock[] {
+const FENCE_QUOTE_PREFIX = /^([ \t]*(?:>[ \t]*)*)/
+
+function scanFenceBlocks(text: string, limit: number): FenceBlock[] {
 	const blocks: FenceBlock[] = []
-	let open: { start: number; bodyStart: number; lang: string } | null = null
+	let open: Omit<FenceBlock, "closeStart" | "end"> | null = null
 	let pos = 0
 	while (pos <= text.length) {
 		const newline = text.indexOf("\n", pos)
 		const lineEnd = newline === -1 ? text.length : newline
 		const line = text.slice(pos, lineEnd)
+		const prefix = FENCE_QUOTE_PREFIX.exec(line)?.[1] ?? ""
+		const rest = line.slice(prefix.length)
 		if (open) {
-			if (/^[ \t]*```[ \t]*$/.test(line)) {
+			if (/^```[ \t]*$/.test(rest)) {
 				blocks.push({ ...open, closeStart: pos, end: lineEnd })
 				open = null
 			}
 		} else {
-			const match = /^[ \t]*```([^`]*)$/.exec(line)
+			const match = /^```([^`]*)$/.exec(rest)
 			if (match && newline !== -1) {
-				open = {
-					start: pos,
-					bodyStart: lineEnd + 1,
-					lang: match[1].trim(),
+				const lang = match[1].trim()
+				const reopenPrefix = `${prefix}\`\`\`${lang}\n`
+				const closingReserve = prefix.length + 4
+				// Never cut the opening fence line, and never emit a synthetic
+				// fence larger than the chunk limit. Pathological overlong fences
+				// are split as plain text instead.
+				if (
+					line.length + closingReserve <= limit &&
+					reopenPrefix.length + closingReserve <= limit
+				) {
+					open = {
+						start: pos,
+						bodyStart: lineEnd + 1,
+						lang,
+						prefix,
+					}
 				}
 			}
 		}
@@ -377,13 +395,17 @@ function adjustedBreak(text: string, limit: number): number {
 export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT): string[] {
 	const normalized = text.replace(/\r\n/g, "\n")
 	if (!normalized) return []
-	const blocks = scanFenceBlocks(normalized)
+	const blocks = scanFenceBlocks(normalized, limit)
 	const chunks: string[] = []
 	let remaining = normalized
 	let remainingStart = 0
-	let pending: { lang: string } | null = null
+	let pending: { lang: string; prefix: string; continuation: boolean } | null = null
 
-	const prefixFor = (): string => (pending ? `\`\`\`${pending.lang}\n` : "")
+	const prefixFor = (): string => {
+		if (!pending) return ""
+		const reopen = `${pending.prefix}\`\`\`${pending.lang}\n`
+		return pending.continuation ? `${reopen}${pending.prefix}` : reopen
+	}
 	const pushPlain = (end: number): void => {
 		const chunk = (prefixFor() + remaining.slice(0, end)).trimEnd()
 		if (chunk) chunks.push(chunk)
@@ -399,13 +421,17 @@ export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT):
 		remaining = rest.slice(skipped)
 		pending = null
 	}
-	const pushFenced = (end: number, lang: string): void => {
+	const pushFenced = (end: number, block: FenceBlock): void => {
 		const content = remaining.slice(0, end)
-		const close = content.endsWith("\n") ? "```" : "\n```"
+		const close = content.endsWith("\n") ? `${block.prefix}\`\`\`` : `\n${block.prefix}\`\`\``
 		chunks.push(`${prefixFor()}${content}${close}`)
 		remaining = remaining.slice(end)
 		remainingStart += end
-		pending = { lang }
+		pending = {
+			lang: block.lang,
+			prefix: block.prefix,
+			continuation: !content.endsWith("\n"),
+		}
 	}
 
 	while (remaining.length > 0) {
@@ -423,7 +449,7 @@ export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT):
 			continue
 		}
 		// Reserve room for the synthetic closing fence inside the code block.
-		const reserved = maxContent - 4
+		const reserved = maxContent - (block.prefix.length + 4)
 		if (reserved > 0) {
 			const candidate = adjustedBreak(remaining, reserved)
 			const candidateBlock = fenceAt(blocks, remainingStart + candidate)
@@ -466,7 +492,127 @@ export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT):
 				}
 			}
 		}
-		pushFenced(end, block.lang)
+		pushFenced(end, block)
+	}
+	return chunks
+}
+
+export interface FormattedTextChunk {
+	text: string
+	entities: Api.TypeMessageEntity[]
+}
+
+function cloneMessageEntity(
+	entity: Api.TypeMessageEntity,
+	offset: number,
+	length: number,
+): Api.TypeMessageEntity | undefined {
+	const span = { offset, length }
+	if (entity instanceof Api.MessageEntityBold) return new Api.MessageEntityBold(span)
+	if (entity instanceof Api.MessageEntityItalic) return new Api.MessageEntityItalic(span)
+	if (entity instanceof Api.MessageEntityUnderline) return new Api.MessageEntityUnderline(span)
+	if (entity instanceof Api.MessageEntityStrike) return new Api.MessageEntityStrike(span)
+	if (entity instanceof Api.MessageEntitySpoiler) return new Api.MessageEntitySpoiler(span)
+	if (entity instanceof Api.MessageEntityCode) return new Api.MessageEntityCode(span)
+	if (entity instanceof Api.MessageEntityPre)
+		return new Api.MessageEntityPre({ ...span, language: entity.language })
+	if (entity instanceof Api.MessageEntityTextUrl)
+		return new Api.MessageEntityTextUrl({ ...span, url: entity.url })
+	if (entity instanceof Api.MessageEntityBlockquote)
+		return new Api.MessageEntityBlockquote({ ...span, collapsed: entity.collapsed })
+	if (entity instanceof Api.MessageEntityMention) return new Api.MessageEntityMention(span)
+	if (entity instanceof Api.MessageEntityUrl) return new Api.MessageEntityUrl(span)
+	if (entity instanceof Api.MessageEntityHashtag) return new Api.MessageEntityHashtag(span)
+	if (entity instanceof Api.MessageEntityCustomEmoji)
+		return new Api.MessageEntityCustomEmoji({ ...span, documentId: entity.documentId })
+}
+
+/** Clips entity ranges to a text slice and rebases offsets to that slice. */
+export function sliceFormattedEntities(
+	entities: readonly Api.TypeMessageEntity[],
+	start: number,
+	end: number,
+): Api.TypeMessageEntity[] {
+	const sliced: Api.TypeMessageEntity[] = []
+	for (const entity of entities) {
+		const from = Math.max(entity.offset, start)
+		const to = Math.min(entity.offset + entity.length, end)
+		if (to <= from) continue
+		const copy = cloneMessageEntity(entity, from - start, to - from)
+		if (copy) sliced.push(copy)
+	}
+	return sliced
+}
+
+/** Copies entities with every offset shifted by `delta`. */
+export function shiftFormattedEntities(
+	entities: readonly Api.TypeMessageEntity[],
+	delta: number,
+): Api.TypeMessageEntity[] {
+	const shifted: Api.TypeMessageEntity[] = []
+	for (const entity of entities) {
+		const copy = cloneMessageEntity(entity, entity.offset + delta, entity.length)
+		if (copy) shifted.push(copy)
+	}
+	return shifted
+}
+
+function formattedBreak(text: string, start: number, limit: number): number {
+	const maxEnd = Math.min(text.length, start + limit)
+	const threshold = start + Math.floor(limit * 0.5)
+	const newline = text.lastIndexOf("\n", maxEnd - 1)
+	let end: number
+	if (newline > threshold) {
+		end = newline + 1
+	} else {
+		const space = text.lastIndexOf(" ", maxEnd - 1)
+		end = space > threshold ? space + 1 : maxEnd
+	}
+	if (end > start && end < text.length) {
+		const code = text.charCodeAt(end - 1)
+		if (code >= 0xd800 && code <= 0xdbff) end -= 1
+	}
+	if (end <= start) end = Math.max(start + 1, maxEnd)
+	return end
+}
+
+/**
+ * Splits already formatted text and carries/slices its entities so a span that
+ * crosses the chunk limit stays formatted in every chunk.
+ */
+export function splitFormattedTextForTelegram(
+	text: string,
+	entities: readonly Api.TypeMessageEntity[],
+	limit = TELEGRAM_TEXT_LIMIT,
+): FormattedTextChunk[] {
+	if (!text) return []
+	const chunks: FormattedTextChunk[] = []
+	if (text.length <= limit) {
+		if (!text.trim()) return []
+		return [{ text, entities: sliceFormattedEntities(entities, 0, text.length) }]
+	}
+	let start = 0
+	while (start < text.length) {
+		if (text.length - start <= limit) {
+			const chunk = text.slice(start)
+			if (chunk.trim()) {
+				chunks.push({
+					text: chunk,
+					entities: sliceFormattedEntities(entities, start, text.length),
+				})
+			}
+			break
+		}
+		const end = formattedBreak(text, start, limit)
+		let trimmedEnd = end
+		while (trimmedEnd > start && /\s/u.test(text[trimmedEnd - 1] ?? "")) trimmedEnd--
+		if (trimmedEnd > start) {
+			chunks.push({
+				text: text.slice(start, trimmedEnd),
+				entities: sliceFormattedEntities(entities, start, trimmedEnd),
+			})
+		}
+		start = end
 	}
 	return chunks
 }

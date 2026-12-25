@@ -8,6 +8,7 @@ import {
 	buildInboundMediaFacts,
 	extractInboundMedia,
 	mediaFactInput,
+	splitFormattedTextForTelegram,
 	splitTextForTelegram,
 } from "../media.js"
 import { formatTelegramText } from "../telegram-format.js"
@@ -257,5 +258,59 @@ describe("splitTextForTelegram", () => {
 			parts.push(withoutOpen.slice(0, close))
 		}
 		assert.equal(parts.join(""), line)
+	})
+
+	it("keeps blockquote-prefixed fences closed, reopened and inside the quote", () => {
+		const lines = Array.from({ length: 24 }, (_, index) => `> const value${index} = ${index}`)
+		const text = `> \`\`\`js\n${lines.join("\n")}\n> \`\`\``
+		const limit = 110
+		const chunks = splitTextForTelegram(text, limit)
+		assert.ok(chunks.length >= 2)
+		for (const chunk of chunks) {
+			assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}`)
+			for (const line of chunk.split("\n")) assert.ok(line.startsWith("> "), chunk)
+			const formatted = formatTelegramText(chunk)
+			assert.equal(formatted.text.includes("```"), false, chunk)
+			assert.ok(
+				formatted.entities.some((entity) => entity instanceof Api.MessageEntityPre),
+				chunk,
+			)
+		}
+		const combined = chunks.join("\n")
+		for (const line of lines) assert.ok(combined.includes(line), line)
+	})
+
+	it("guards overlong opening fence lines without exceeding the limit", () => {
+		const text = `\`\`\`${"lang".repeat(40)}\nconst a = 1\nconst b = 2\n\`\`\``
+		for (const limit of [60, 120]) {
+			const chunks = splitTextForTelegram(text, limit)
+			assert.ok(chunks.length >= 2)
+			for (const chunk of chunks)
+				assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}`)
+			const joined = chunks.join("\n")
+			assert.ok(joined.includes("const a = 1"))
+			assert.ok(joined.includes("const b = 2"))
+		}
+	})
+
+	it("slices formatted entities at formatted chunk boundaries", () => {
+		const text = `${"a".repeat(20)}bcd`
+		const chunks = splitFormattedTextForTelegram(
+			text,
+			[new Api.MessageEntityBold({ offset: 18, length: 5 })],
+			20,
+		)
+		assert.deepEqual(
+			chunks.map((chunk) => chunk.text),
+			["a".repeat(20), "bcd"],
+		)
+		assert.deepEqual(
+			chunks.map((chunk) =>
+				chunk.entities.map((entity) =>
+					chunk.text.slice(entity.offset, entity.offset + entity.length),
+				),
+			),
+			[["aa"], ["bcd"]],
+		)
 	})
 })

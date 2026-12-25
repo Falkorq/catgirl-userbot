@@ -3,7 +3,17 @@ import { describe, it } from "node:test"
 import { Api, type TelegramClient } from "telegram"
 
 import { resolveConfig } from "../config.js"
-import { normalizeChatText, sendMediaReply, sendTextReply, splitChatTextParts } from "../handler.js"
+import {
+	formatChatBubbles,
+	formatChatParts,
+	formatChatText,
+	mergeFormattedParts,
+	normalizeChatText,
+	plainFallbackText,
+	sendMediaReply,
+	sendTextReply,
+	splitChatTextParts,
+} from "../handler.js"
 import {
 	buildInboundBody,
 	buildMediaDescription,
@@ -301,4 +311,245 @@ it("keeps the destination in the plain fallback when Telegram rejects the link m
 	assert.equal(attempts[0].message, "сайт")
 	assert.match(attempts[1].message, /https:\/\/example.org\/a-b-c/)
 	assert.equal(attempts[1].parseMode, false)
+})
+
+it("never sends raw markdown or spoiler text in the plain fallback for text and captions", async () => {
+	const messages: Array<{ message?: string; caption?: string; parseMode?: string | false }> = []
+	const files: Array<{ message?: string; caption?: string; parseMode?: string | false }> = []
+	const client = {
+		sendMessage: async (_: string, options: { message?: string }) => {
+			messages.push(options)
+			if (messages.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 86 }
+		},
+		sendFile: async (_: string, options: { caption?: string }) => {
+			files.push(options)
+			if (files.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 87 }
+		},
+	} as unknown as TelegramClient
+	const raw = "**жирный** и ||секрет|| [сайт](https://example.org/a-b-c)"
+	await sendTextReply(client, resolveConfig({}), "7", raw, { applyDelay: false })
+	await sendMediaReply(client, resolveConfig({}), "7", Buffer.alloc(1), {
+		applyDelay: false,
+		caption: raw,
+	})
+	assert.equal(messages.length, 2)
+	assert.equal(files.length, 2)
+	for (const fallback of [messages[1]!, files[1]!]) {
+		const text = fallback.message ?? fallback.caption ?? ""
+		assert.equal(text.includes("**"), false)
+		assert.equal(text.includes("||"), false)
+		assert.equal(text.includes("секрет"), false)
+		assert.equal(text.includes("[спойлер скрыт]"), true)
+		assert.match(text, /жирный/u)
+		assert.match(text, /сайт \(https:\/\/example\.org\/a-b-c\)/u)
+		assert.equal(fallback.parseMode, false)
+	}
+})
+
+function slicesOfEntity<T extends Api.TypeMessageEntity>(
+	part: { text: string; entities: Api.TypeMessageEntity[] },
+	type: abstract new (...args: any[]) => T,
+): string[] {
+	return part.entities
+		.filter((entity): entity is T => entity instanceof type)
+		.map((entity) => part.text.slice(entity.offset, entity.offset + entity.length))
+}
+
+function assertEntityBounds(part: { text: string; entities: Api.TypeMessageEntity[] }): void {
+	for (const entity of part.entities) {
+		assert.ok(entity.offset >= 0, part.text)
+		assert.ok(entity.length > 0, part.text)
+		assert.ok(entity.offset + entity.length <= part.text.length, part.text)
+	}
+}
+
+describe("structured and formatted chat splitting", () => {
+	it("keeps pipe tables, quote blocks, * / + lists and multiline spans in one raw bubble", () => {
+		const table = "| A | B |\n|---|---|\n| 1 | 2 |"
+		assert.deepEqual(splitChatTextParts(table), [table])
+		assert.deepEqual(splitChatTextParts("> первая\n> вторая\nпосле"), [
+			"> первая\n> вторая",
+			"после",
+		])
+		for (const marker of ["*", "+"]) {
+			const list = `${marker} первый\n${marker} второй`
+			assert.deepEqual(splitChatTextParts(list), [list])
+		}
+		for (const text of [
+			"до ||первая строка\nвторая строка|| после",
+			"**жирный\nтекст**",
+			"_italic\ntext_",
+		]) {
+			assert.deepEqual(splitChatTextParts(text), [text])
+		}
+	})
+
+	it("keeps multiline spoilers, emphasis, tables, bullets, headings and quotes formatted per bubble", () => {
+		const spoiler = formatChatBubbles("до ||первая строка\nвторая строка|| после")
+		assert.equal(spoiler.length, 1)
+		assert.equal(spoiler[0]!.text, "до первая строка\nвторая строка после")
+		assert.equal(spoiler[0]!.text.includes("||"), false)
+		assert.deepEqual(slicesOfEntity(spoiler[0]!, Api.MessageEntitySpoiler), [
+			"первая строка\nвторая строка",
+		])
+		assertEntityBounds(spoiler[0]!)
+
+		const bold = formatChatBubbles("**жирный\nтекст**")
+		assert.equal(bold.length, 1)
+		assert.equal(bold[0]!.text, "жирный\nтекст")
+		assert.deepEqual(slicesOfEntity(bold[0]!, Api.MessageEntityBold), ["жирный\nтекст"])
+
+		const italic = formatChatBubbles("_italic\ntext_")
+		assert.equal(italic.length, 1)
+		assert.equal(italic[0]!.text, "italic\ntext")
+		assert.deepEqual(slicesOfEntity(italic[0]!, Api.MessageEntityItalic), ["italic\ntext"])
+
+		const table = "| A | B |\n|---|---|\n| 1 | 2 |"
+		const tableParts = formatChatBubbles(table)
+		assert.deepEqual(
+			tableParts.map((part) => part.text),
+			[table],
+		)
+
+		for (const marker of ["*", "+"]) {
+			const bullets = formatChatBubbles(`${marker} первый\n${marker} второй`)
+			assert.equal(bullets.length, 1)
+			assert.equal(bullets[0]!.text, "• первый\n• второй")
+			assert.equal(bullets[0]!.text.includes(marker), false)
+		}
+
+		const heading = formatChatBubbles("### Итог\nдальше")
+		assert.deepEqual(
+			heading.map((part) => part.text),
+			["Итог", "дальше"],
+		)
+		assert.deepEqual(slicesOfEntity(heading[0]!, Api.MessageEntityBold), ["Итог"])
+		assert.equal(heading[0]!.text.includes("#"), false)
+
+		const quote = formatChatBubbles("> первая\n> вторая\nпосле")
+		assert.deepEqual(
+			quote.map((part) => part.text),
+			["первая\nвторая", "после"],
+		)
+		assert.deepEqual(slicesOfEntity(quote[0]!, Api.MessageEntityBlockquote), ["первая\nвторая"])
+		assert.equal(quote[0]!.text.includes(">"), false)
+	})
+
+	it("keeps fenced code blocks in one bubble as a pre entity", () => {
+		const parts = formatChatBubbles("before\n```js\nconst a = 1\n\nconst b = 2\n```\nafter")
+		assert.deepEqual(
+			parts.map((part) => part.text),
+			["before", "const a = 1\n\nconst b = 2", "after"],
+		)
+		const pre = parts[1]!.entities.find(
+			(entity): entity is Api.MessageEntityPre => entity instanceof Api.MessageEntityPre,
+		)
+		assert.ok(pre)
+		assert.equal(pre.language, "js")
+		assert.equal(
+			parts[1]!.text.slice(pre.offset, pre.offset + pre.length),
+			"const a = 1\n\nconst b = 2",
+		)
+	})
+
+	it("carries bold, spoiler, link and code entities across the 4000-character split", () => {
+		const boldInput = `${"а".repeat(3985)} **жирный текст который пересекает границу** конец`
+		const boldChunks = formatChatParts(boldInput, { splitParts: false })
+		assert.ok(boldChunks.length >= 2)
+		assert.ok(boldChunks.some((chunk) => chunk.text.includes("жирный")))
+		assert.ok(boldChunks.some((chunk) => chunk.text.includes("пересекает")))
+		for (const chunk of boldChunks) {
+			assert.ok(chunk.text.length <= 4000)
+			assert.equal(chunk.text.includes("**"), false)
+			assertEntityBounds(chunk)
+			for (const match of chunk.text.matchAll(/жирный|текст|пересекает|границу/gu)) {
+				assert.equal(
+					chunk.entities.some(
+						(entity) =>
+							entity instanceof Api.MessageEntityBold &&
+							entity.offset <= match.index &&
+							match.index + match[0].length <= entity.offset + entity.length,
+					),
+					true,
+					chunk.text,
+				)
+			}
+		}
+
+		const spoilerInput = `${"а".repeat(3990)} ||секрет\nвторая строка спойлера|| конец`
+		const spoilerChunks = formatChatParts(spoilerInput, { splitParts: false })
+		assert.ok(spoilerChunks.length >= 2)
+		for (const chunk of spoilerChunks) {
+			assert.ok(chunk.text.length <= 4000)
+			assert.equal(chunk.text.includes("||"), false)
+			assertEntityBounds(chunk)
+			for (const match of chunk.text.matchAll(/секрет|вторая|строка|спойлера/gu)) {
+				assert.equal(
+					chunk.entities.some(
+						(entity) =>
+							entity instanceof Api.MessageEntitySpoiler &&
+							entity.offset <= match.index &&
+							match.index + match[0].length <= entity.offset + entity.length,
+					),
+					true,
+					chunk.text,
+				)
+			}
+		}
+
+		const linkInput = `${"а".repeat(3995)}[подробная ссылка](https://example.com/very/long/path) конец`
+		const linkChunks = formatChatParts(linkInput, { splitParts: false })
+		assert.ok(linkChunks.length >= 2)
+		const labelled = linkChunks.filter(
+			(chunk) => slicesOfEntity(chunk, Api.MessageEntityTextUrl).length > 0,
+		)
+		assert.ok(labelled.length >= 2)
+		assert.equal(
+			labelled.map((chunk) => slicesOfEntity(chunk, Api.MessageEntityTextUrl).join("")).join(""),
+			"подробная ссылка",
+		)
+		for (const chunk of linkChunks) {
+			assert.ok(chunk.text.length <= 4000)
+			assert.equal(chunk.text.includes("]("), false)
+			assertEntityBounds(chunk)
+			for (const entity of chunk.entities) {
+				if (entity instanceof Api.MessageEntityTextUrl)
+					assert.equal(entity.url, "https://example.com/very/long/path")
+			}
+		}
+
+		const codeInput = `${"а".repeat(3995)}\x60inline code crossing the boundary\x60 конец`
+		const codeChunks = formatChatParts(codeInput, { splitParts: false })
+		assert.ok(codeChunks.length >= 2)
+		const codePieces = codeChunks.filter(
+			(chunk) => slicesOfEntity(chunk, Api.MessageEntityCode).length > 0,
+		)
+		assert.ok(codePieces.length >= 2)
+		assert.equal(
+			codePieces.map((chunk) => slicesOfEntity(chunk, Api.MessageEntityCode).join("")).join(""),
+			"inline code crossing the boundary",
+		)
+		for (const chunk of codeChunks) {
+			assert.ok(chunk.text.length <= 4000)
+			assert.equal(chunk.text.includes("\x60"), false)
+			assertEntityBounds(chunk)
+		}
+	})
+
+	it("merges paced bubble plans while keeping entity offsets", () => {
+		const parts = formatChatBubbles("**первая**\nвторая")
+		assert.deepEqual(
+			parts.map((part) => part.text),
+			["первая", "вторая"],
+		)
+		const merged = mergeFormattedParts(parts, ["первая\nвторая"])
+		assert.equal(merged.length, 1)
+		assert.equal(merged[0]!.text, "первая\nвторая")
+		assert.deepEqual(slicesOfEntity(merged[0]!, Api.MessageEntityBold), ["первая"])
+		assertEntityBounds(merged[0]!)
+		const untouched = formatChatText("**первая**\nвторая")
+		assert.deepEqual(plainFallbackText(untouched.text, untouched.entities), "первая\nвторая")
+	})
 })

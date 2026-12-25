@@ -118,7 +118,7 @@ describe("formatTelegramText blockquotes", () => {
 	})
 
 	it("merges consecutive quoted lines into one entity with internal newlines", () => {
-		const result = formatTelegramText("> первая\n> вторая\n>третья")
+		const result = formatTelegramText("> первая\n> вторая\n> третья")
 		assert.equal(result.text, "первая\nвторая\nтретья")
 		assert.equal(result.entities.length, 1)
 		assert.ok(result.entities[0] instanceof Api.MessageEntityBlockquote)
@@ -219,5 +219,216 @@ describe("formatTelegramText entity limit fallback", () => {
 		assert.equal(result.text.includes("*"), false)
 		assert.ok(result.text.startsWith("x x"))
 		assert.ok(result.text.includes("[спойлер скрыт]"))
+	})
+
+	it("hides spaced and nested spoilers in the fallback text", () => {
+		const bold = Array.from({ length: 101 }, (_, index) => `**б${index}**`).join(" ")
+		const input = `${bold} до || **секрет** || после`
+		const result = formatTelegramText(input)
+		assert.deepEqual(result.entities, [])
+		assert.equal(result.text.includes("||"), false)
+		assert.equal(result.text.includes("секрет"), false)
+		assert.equal(result.text.includes("**"), false)
+		assert.ok(result.text.includes("[спойлер скрыт]"))
+		assert.ok(result.text.endsWith(" после"))
+	})
+})
+
+function slicesOf<T extends Api.TypeMessageEntity>(
+	result: { text: string; entities: Api.TypeMessageEntity[] },
+	type: abstract new (...args: any[]) => T,
+): string[] {
+	return result.entities
+		.filter((entity): entity is T => entity instanceof type)
+		.map((entity) => result.text.slice(entity.offset, entity.offset + entity.length))
+}
+
+describe("formatTelegramText technical text and nested emphasis", () => {
+	it("keeps globs, paths and Python dunders literal", () => {
+		for (const sample of [
+			"исключи **/node_modules/** и **/dist/** из сборки",
+			"src/**/test/**/*.ts",
+			"__pycache__",
+			"__init__.py",
+			"__init__",
+			'if __name__ == "__main__":',
+			"x __tests__ y",
+			"**Жирный**текст",
+			"Слово**жирное**",
+		]) {
+			const result = formatTelegramText(sample)
+			assert.equal(result.text, sample, sample)
+			assert.deepEqual(result.entities, [], sample)
+		}
+	})
+
+	it("handles bold-italic, nested emphasis and styled links/code without stray markers", () => {
+		const cases: Array<{
+			input: string
+			text: string
+			entities: Record<string, string[]>
+			urls?: string[]
+		}> = [
+			{
+				input: "***bold italic***",
+				text: "bold italic",
+				entities: { Bold: ["bold italic"], Italic: ["bold italic"] },
+			},
+			{
+				input: "**bold and *italic***",
+				text: "bold and italic",
+				entities: { Bold: ["bold and italic"], Italic: ["italic"] },
+			},
+			{
+				input: "*italic and **bold***",
+				text: "italic and bold",
+				entities: { Italic: ["italic and bold"], Bold: ["bold"] },
+			},
+			{
+				input: "**[Скачать](https://example.com)**",
+				text: "Скачать",
+				entities: { Bold: ["Скачать"], TextUrl: ["Скачать"] },
+				urls: ["https://example.com"],
+			},
+			{
+				input: "**код `x` тут**",
+				text: "код x тут",
+				entities: { Bold: ["код x тут"], Code: ["x"] },
+			},
+			{
+				input: "**важно ||секрет||**",
+				text: "важно секрет",
+				entities: { Bold: ["важно секрет"], Spoiler: ["секрет"] },
+			},
+			{
+				input: "||**секрет**||",
+				text: "секрет",
+				entities: { Spoiler: ["секрет"], Bold: ["секрет"] },
+			},
+			{
+				input: "||*секрет*||",
+				text: "секрет",
+				entities: { Spoiler: ["секрет"], Italic: ["секрет"] },
+			},
+			{
+				input: "**bold\ntext**",
+				text: "bold\ntext",
+				entities: { Bold: ["bold\ntext"] },
+			},
+			{
+				input: "_italic\ntext_",
+				text: "italic\ntext",
+				entities: { Italic: ["italic\ntext"] },
+			},
+			{
+				input: "**https://example.com**",
+				text: "https://example.com",
+				entities: { Bold: ["https://example.com"] },
+			},
+			{
+				input: "**bold and [ссылка](https://example.com) here**",
+				text: "bold and ссылка here",
+				entities: { Bold: ["bold and ссылка here"], TextUrl: ["ссылка"] },
+				urls: ["https://example.com"],
+			},
+		]
+		const types = {
+			Bold: Api.MessageEntityBold,
+			Italic: Api.MessageEntityItalic,
+			Spoiler: Api.MessageEntitySpoiler,
+			Code: Api.MessageEntityCode,
+			TextUrl: Api.MessageEntityTextUrl,
+		} as const
+		for (const sample of cases) {
+			const result = formatTelegramText(sample.input)
+			assert.equal(result.text, sample.text, sample.input)
+			assert.equal(result.text.includes("**"), false, sample.input)
+			assert.equal(result.text.includes("||"), false, sample.input)
+			for (const [name, expected] of Object.entries(sample.entities)) {
+				assert.deepEqual(
+					slicesOf(result, types[name as keyof typeof types]),
+					expected,
+					`${sample.input} ${name}`,
+				)
+			}
+			if (sample.urls) {
+				const urls = result.entities
+					.filter(
+						(entity): entity is Api.MessageEntityTextUrl =>
+							entity instanceof Api.MessageEntityTextUrl,
+					)
+					.map((entity) => entity.url)
+				assert.deepEqual(urls, sample.urls, sample.input)
+			}
+		}
+	})
+})
+
+describe("formatTelegramText spoiler forms", () => {
+	it("allows spaces inside spoiler markers", () => {
+		for (const input of ["|| секрет||", "||секрет ||", "|| секрет ||"]) {
+			const result = formatTelegramText(input)
+			assert.equal(result.text, "секрет", input)
+			assert.equal(slicesOf(result, Api.MessageEntitySpoiler).join(""), "секрет", input)
+		}
+		const inline = formatTelegramText("до || секрет || после")
+		assert.equal(inline.text, "до секрет после")
+		assert.equal(inline.text.includes("||"), false)
+		assert.deepEqual(slicesOf(inline, Api.MessageEntitySpoiler), ["секрет"])
+	})
+
+	it("supports URLs, code and extra pipes inside spoilers without exposing them", () => {
+		const withUrl = formatTelegramText("||секрет https://x.com||")
+		assert.equal(withUrl.text, "секрет https://x.com")
+		assert.equal(slicesOf(withUrl, Api.MessageEntitySpoiler).join(""), "секрет https://x.com")
+
+		const withCode = formatTelegramText("||секрет `код`||")
+		assert.equal(withCode.text, "секрет код")
+		assert.equal(withCode.text.includes("||"), false)
+		assert.deepEqual(slicesOf(withCode, Api.MessageEntitySpoiler), ["секрет код"])
+		assert.deepEqual(slicesOf(withCode, Api.MessageEntityCode), ["код"])
+
+		for (const input of ["||a || b||", "||a ||b||"]) {
+			const result = formatTelegramText(input)
+			assert.equal(result.text.includes("||"), false, input)
+			const spoilers = slicesOf(result, Api.MessageEntitySpoiler)
+			assert.ok(spoilers.length >= 1, input)
+			const hidden = spoilers.join("")
+			assert.ok(hidden.includes("a"), input)
+			assert.ok(hidden.includes("b"), input)
+			const covered = result.entities
+				.filter((entity) => entity instanceof Api.MessageEntitySpoiler)
+				.reduce((sum, entity) => sum + entity.length, 0)
+			assert.equal(covered, result.text.length, input)
+		}
+	})
+})
+
+describe("formatTelegramText quote detection", () => {
+	it("does not turn kaomoji or word-adjacent greater-than signs into quotes", () => {
+		for (const sample of [">~<", ">_<", ">_< мяу", ">ω<", ">^..^<", ">> вложенная", ">третья"]) {
+			const result = formatTelegramText(sample)
+			assert.equal(result.text, sample, sample)
+			assert.deepEqual(result.entities, [], sample)
+		}
+	})
+
+	it("keeps lone greater-than markers as non-empty literal text", () => {
+		for (const input of [">", "> "]) {
+			const result = formatTelegramText(input)
+			assert.ok(result.text.trim().length > 0, input)
+			assert.equal(result.entities.length, 0, input)
+		}
+		assert.equal(formatTelegramText(">").text, ">")
+	})
+
+	it("normalizes markdown headings and * / + bullets", () => {
+		const heading = formatTelegramText("### Итог")
+		assert.equal(heading.text, "Итог")
+		assert.deepEqual(slicesOf(heading, Api.MessageEntityBold), ["Итог"])
+
+		const bullets = formatTelegramText("* первый\n+ второй")
+		assert.equal(bullets.text, "• первый\n• второй")
+		assert.deepEqual(bullets.entities, [])
 	})
 })

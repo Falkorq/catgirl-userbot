@@ -115,6 +115,9 @@
       "mediaRetentionDays": {
         "type": "number"
       },
+      "keepVideoOriginals": {
+        "type": "boolean"
+      },
       "connectionRetries": {
         "type": "number"
       },

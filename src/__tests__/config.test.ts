@@ -28,8 +28,14 @@ describe("config", () => {
 		assert.equal(baseConfig.groupPolicy, "allowlist")
 		assert.equal(baseConfig.replyDelaySec, 2)
 		assert.equal(baseConfig.inboundDebounceMs, 1200)
+		assert.equal(baseConfig.keepVideoOriginals, false)
 		assert.deepEqual(baseConfig.groups, {})
 		assert.deepEqual(baseConfig.mentionPatterns, [])
+	})
+
+	it("keeps video originals only with explicit opt-in", () => {
+		assert.equal(resolveConfig({ ...baseRaw, keepVideoOriginals: true }).keepVideoOriginals, true)
+		assert.equal(resolveConfig({ ...baseRaw, keepVideoOriginals: "yes" }).keepVideoOriginals, false)
 	})
 
 	it("denies all chats by default", () => {

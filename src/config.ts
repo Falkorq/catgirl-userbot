@@ -142,6 +142,8 @@ export interface PluginConfig {
 	maxInboundMediaBytes: number
 	maxOutboundMediaBytes: number
 	mediaRetentionDays: number
+	/** Keep full inbound video originals in the media store (default: only collages/thumbnails). */
+	keepVideoOriginals: boolean
 	connectionRetries: number
 	conversations: ConversationsConfig
 }
@@ -437,6 +439,7 @@ export function resolveConfig(raw: Record<string, any>): PluginConfig {
 			500 * 1024 * 1024,
 		),
 		mediaRetentionDays: clampNumber(raw.mediaRetentionDays, 7, 0, 365),
+		keepVideoOriginals: raw.keepVideoOriginals === true,
 		connectionRetries: clampNumber(raw.connectionRetries, 5, 1, 10),
 		conversations:
 			raw.conversations && typeof raw.conversations === "object"

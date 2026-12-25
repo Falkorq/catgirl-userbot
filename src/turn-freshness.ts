@@ -20,6 +20,8 @@ export type TurnCheck = {
 	incidental: boolean
 	directed: boolean
 	keep: boolean
+	/** Non-directed question in an always-on group: it can expire when the chat moves on. */
+	questionStale?: boolean
 }
 const transient =
 	/^(?:(?:юки+|yuki)[\s,!:]*)?(?:ал+[оё]+|ау+|эй|ку|здесь|ты (?:тут|там|жива)|привет(?:ик)?(?: всем)?|спасибо|спс|пока|споки|спокойной ночи(?: юки)?|[ах]{3,}|ха+|хех|ого|мяу)?[?!.…) ]*$/iu
@@ -50,7 +52,8 @@ export function createTurnFreshness(now = () => performance.now()) {
 		return (visible.get(topic) ?? []).filter((v) => v.at <= t && t - v.at < 60000).length >= 2
 	}
 	function crossing(turn: TurnCheck) {
-		if (turn.keep || turn.directed || isQuestion(turn.text) || intent.test(turn.text)) return false
+		if (turn.keep || turn.directed) return false
+		if (!turn.questionStale && (isQuestion(turn.text) || intent.test(turn.text))) return false
 		const prev = visible.get(turn.topic)?.at(-1)
 		if (
 			!prev ||
@@ -104,7 +107,12 @@ export function createTurnFreshness(now = () => performance.now()) {
 		if (crossing(turn)) return "overlap"
 		const age = now() - turn.at
 		const later = topics.get(turn.topic)?.filter((i) => i.id > turn.id && !i.passive) ?? []
-		if (!later.length) return
+		// In always-on groups an ambient question stops being fresh once Yuki
+		// has posted after it, even if nobody sent another text message yet.
+		const postedSince =
+			turn.questionStale &&
+			(visible.get(turn.topic) ?? []).some((v) => v.receipt > turn.id && v.at >= turn.at)
+		if (!later.length && !postedSince) return
 		const text = turn.text.trim()
 		const same = later.find((i) => i.sender === turn.sender && i.substantive)
 		if (continuation.test(text) && same && same.at - turn.at < 12_000) return "clarified"
@@ -124,7 +132,11 @@ export function createTurnFreshness(now = () => performance.now()) {
 			return "clarified"
 		const ping = transient.test(text)
 		if (ping && (same || age >= 30_000)) return "old-ping"
-		if (isQuestion(text) || intent.test(text)) return
+		if (turn.questionStale) {
+			if (later.some((i) => i.sender !== turn.sender && i.substantive)) return "aside"
+			if (same && same.at - turn.at < 60_000) return "clarified"
+			if (postedSince) return "aside"
+		} else if (isQuestion(text) || intent.test(text)) return
 		if (turn.incidental && (same || later.length >= 2 || age >= 18_000)) return "aside"
 		if (
 			age >= 60_000 &&

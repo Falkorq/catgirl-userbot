@@ -138,7 +138,10 @@ export function createPostComments(o: Deps) {
 	const recent = new Map<string, string[]>()
 	const now = o.now ?? Date.now
 	const wait = o.wait ?? ((ms, signal) => delay(ms, undefined, { signal }))
-	const retryAt = new Map<string, { at: number; attempts: number }>()
+	const retryAt = new Map<
+		string,
+		{ at: number; attempts: number; message: Api.Message; room: string }
+	>()
 	function accept(m: Api.Message, room: string): Promise<boolean> | undefined {
 		const source = postSource(o.config, room)
 		if (!source) return
@@ -212,7 +215,7 @@ export function createPostComments(o: Deps) {
 						o.notify("unavailable")
 						return true
 					}
-					retryAt.set(key, { at: now() + 90000, attempts })
+					retryAt.set(key, { at: now() + 90000, attempts, message: m, room })
 					if (retryAt.size > 256) retryAt.delete(retryAt.keys().next().value!)
 					o.notify("unavailable")
 				} else retryAt.delete(key)
@@ -226,5 +229,21 @@ export function createPostComments(o: Deps) {
 		tails.set(room, job)
 		return job
 	}
-	return { accept }
+	// Retries live independently of the catch-up cursor/offer path, so a failed
+	// comment cannot hold a room's history page open until the backoff expires.
+	async function retry(): Promise<void> {
+		const current = now()
+		const due = [...retryAt.entries()].filter(([, entry]) => entry.at <= current)
+		await Promise.allSettled(
+			due.map(async ([key, entry]) => {
+				const job = accept(entry.message, entry.room)
+				if (!job) {
+					if (retryAt.get(key) === entry) retryAt.delete(key)
+					return
+				}
+				await job
+			}),
+		)
+	}
+	return { accept, retry }
 }

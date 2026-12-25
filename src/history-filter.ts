@@ -6,6 +6,42 @@ import { userbotRoom } from "./room-privacy.js"
 const record = (v: unknown): v is Record<string, unknown> =>
 	!!v && typeof v === "object" && !Array.isArray(v)
 
+const reasoningBlocks = new Set([
+	"reasoning",
+	"reasoning_content",
+	"reasoning_text",
+	"thinking",
+	"redacted_thinking",
+	"analysis",
+])
+
+// Visible assistant text for plain strings, text-block arrays and mixed arrays
+// that also carry stored reasoning/thinking parts. Unknown non-text blocks
+// (tool payloads, images) leave the message untouched.
+function assistantText(message: Record<string, unknown>): string {
+	const parts = message.content
+	if (typeof parts === "string") return parts
+	if (!Array.isArray(parts)) return ""
+	const texts: string[] = []
+	for (const part of parts) {
+		if (!record(part)) return ""
+		if (part.type === "text" && typeof part.text === "string") {
+			texts.push(part.text)
+			continue
+		}
+		if (typeof part.type === "string" && reasoningBlocks.has(part.type)) continue
+		if (
+			part.type === undefined &&
+			(typeof part.thinking === "string" ||
+				typeof part.reasoning === "string" ||
+				typeof part.reasoning_content === "string")
+		)
+			continue
+		return ""
+	}
+	return texts.join("\n")
+}
+
 // Only known contradictions with the current character and configuration.
 // A lack of access in one room or an unknown object is not such a contradiction.
 export function obsoleteClaim(text: string) {
@@ -77,14 +113,7 @@ export function filterHistory(
 			m.audio
 		)
 			return m
-		const parts = m.content
-		const text =
-			typeof parts === "string"
-				? parts
-				: Array.isArray(parts) &&
-						parts.every((p) => record(p) && p.type === "text" && typeof p.text === "string")
-					? parts.map((p) => p.text).join("\n")
-					: ""
+		const text = assistantText(m)
 		const missing = text && receipts?.rejected(scope, text)
 		if (missing && !placed.has(text)) {
 			placed.add(text)

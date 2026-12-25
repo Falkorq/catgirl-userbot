@@ -6,6 +6,7 @@ import {
 	createLatestChatTurnQueue,
 	enqueueChatTurn,
 	enqueueLatestChatTurn,
+	MAX_PRIORITY_TURNS,
 } from "../chat-queue.js"
 
 describe("chat turn queue", () => {
@@ -181,5 +182,71 @@ describe("chat turn queue", () => {
 		release()
 		await running
 		assert.equal(queue.running.size, 0)
+	})
+
+	it("collapses coalesced priority turns to the newest per chat/topic", async () => {
+		const queue = createLatestChatTurnQueue()
+		const order: string[] = []
+		const gate = Promise.withResolvers<void>()
+		const running = enqueueLatestChatTurn(queue, "g", async () => {
+			await gate.promise
+		})
+		const first = enqueueLatestChatTurn(
+			queue,
+			"g",
+			async () => {
+				order.push("q1")
+			},
+			{ priority: true, coalesce: "g:topic" },
+		)
+		const second = enqueueLatestChatTurn(
+			queue,
+			"g",
+			async () => {
+				order.push("q2")
+			},
+			{ priority: true, coalesce: "g:topic" },
+		)
+		const other = enqueueLatestChatTurn(
+			queue,
+			"g",
+			async () => {
+				order.push("q3")
+			},
+			{ priority: true, coalesce: "g:other" },
+		)
+		await first
+		assert.deepEqual(order, [])
+		gate.resolve()
+		await Promise.all([running, second, other])
+		assert.deepEqual(order, ["q2", "q3"])
+		assert.equal(queue.running.size, 0)
+		assert.equal(queue.priority?.size, 0)
+	})
+
+	it("caps pending priority depth per chat and keeps the newest turns", async () => {
+		const queue = createLatestChatTurnQueue()
+		const order: string[] = []
+		const gate = Promise.withResolvers<void>()
+		const running = enqueueLatestChatTurn(queue, "g", async () => {
+			await gate.promise
+		})
+		const queued = Array.from({ length: MAX_PRIORITY_TURNS + 2 }, (_, i) =>
+			enqueueLatestChatTurn(
+				queue,
+				"g",
+				async () => {
+					order.push(`p${i}`)
+				},
+				{ priority: true },
+			),
+		)
+		gate.resolve()
+		await Promise.all([running, ...queued])
+		assert.deepEqual(
+			order,
+			Array.from({ length: MAX_PRIORITY_TURNS }, (_, i) => `p${i + 2}`),
+		)
+		assert.equal(queue.priority?.size, 0)
 	})
 })

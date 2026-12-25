@@ -118,6 +118,32 @@ it("leaves empty, corrupt or incompatible ledgers untouched and fails closed", a
 	assert.deepEqual(await readFile(f.path), previous)
 })
 
+it("reopens after a transient SQLITE_BUSY during startup instead of staying disabled", async (t) => {
+	const f = await fixture(t)
+	const time = () => Date.UTC(2026, 11, 16)
+	const created = await f.open()
+	assert.equal(await created.claim("seed"), true)
+	await created.finish("seed", 5)
+	const lock = new DatabaseSync(f.path)
+	lock.exec("BEGIN EXCLUSIVE")
+	let store: Awaited<ReturnType<typeof openPostCommentStore>>
+	try {
+		store = await openPostCommentStore(f.dir, account, time, { busyTimeoutMs: 25 })
+		assert.equal(await store.ready(), false)
+		assert.equal(store.permanentFailure(), false)
+		assert.equal(store.has("blocked"), true)
+		assert.equal(await store.claim("blocked"), false)
+		lock.exec("COMMIT")
+	} finally {
+		lock.close()
+	}
+	assert.equal(await store!.ready(), true)
+	assert.equal(store!.permanentFailure(), false)
+	assert.equal(store!.has(event), false)
+	assert.equal(await store!.claim(event), true)
+	assert.equal(await store!.claim("seed"), false)
+})
+
 it("does not grant a claim if storage is blocked at startup or lost before committing", async (t) => {
 	const f = await fixture(t)
 	const broken = join(f.dir, "unavailable")

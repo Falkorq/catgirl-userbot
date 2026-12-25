@@ -18,7 +18,7 @@ type Driver = typeof DatabaseSync
 
 // Publish a fully initialized file without replacing a ledger another worker opened.
 // An existing empty, corrupt or incompatible database must never become a fresh start.
-async function ensureDatabase(path: string, Driver: Driver) {
+async function ensureDatabase(path: string, Driver: Driver, busyTimeoutMs: number) {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 })
 	const info = await lstat(path).catch((e: NodeJS.ErrnoException) => {
 		if (e.code !== "ENOENT") throw e
@@ -33,7 +33,7 @@ async function ensureDatabase(path: string, Driver: Driver) {
 		await (await open(temp, "wx", 0o600)).close()
 		const db = new Driver(temp)
 		try {
-			db.exec("PRAGMA busy_timeout=5000")
+			db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`)
 			db.exec(schema)
 		} finally {
 			db.close()
@@ -51,6 +51,10 @@ export type PostCommentStore = {
 	claim(key: string): Promise<boolean>
 	finish(key: string, receipt?: number): Promise<void>
 	flush(): Promise<void>
+	/** Reopens and validates the ledger; a transient startup error can recover. */
+	ready(): Promise<boolean>
+	/** True when the ledger can never be used (corrupt/incompatible file or runtime). */
+	permanentFailure(): boolean
 }
 
 // The caller bounds post age before claiming. A committed row without a receipt
@@ -59,15 +63,22 @@ export async function openPostCommentStore(
 	workspaceDir: string,
 	accountId: string,
 	now = Date.now,
+	options: { busyTimeoutMs?: number } = {},
 ): Promise<PostCommentStore> {
 	const path = postCommentStorePath(workspaceDir, accountId)
+	const busyTimeoutMs = Math.max(0, Math.min(60_000, Math.floor(options.busyTimeoutMs ?? 5000)))
 	let driver: Driver | undefined
+	let permanent = false
+	let prepared = false
+	let validated = false
+	let preparing: Promise<boolean> | undefined
+	let validating: Promise<boolean> | undefined
 	try {
 		const { DatabaseSync } = await import("node:sqlite")
-		await ensureDatabase(path, DatabaseSync)
 		driver = DatabaseSync
 	} catch {
 		// Ordinary replies remain available when this optional feature cannot start.
+		permanent = true
 	}
 	function isValidSchema(db: DatabaseSync): boolean {
 		const cols = db.prepare("PRAGMA table_info(attempts)").all() as Array<{
@@ -87,41 +98,91 @@ export async function openPostCommentStore(
 		const msg = error instanceof Error ? error.message : String(error)
 		return /SQLITE_BUSY|SQLITE_LOCKED|EBUSY|database is locked/i.test(msg)
 	}
-	function transact<T>(fn: (db: DatabaseSync, at: number) => T, fallback: T, readOnly = false): T {
-		if (!driver) return fallback
-		try {
-			const at = now()
-			if (!Number.isSafeInteger(at) || at < 0) return fallback
-			const db = new driver(path, { readOnly })
-			try {
-				db.exec("PRAGMA busy_timeout=5000")
-				if (!isValidSchema(db)) throw Error("Invalid post comment schema")
-				if (!readOnly) {
-					db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")
+	async function prepare(): Promise<boolean> {
+		if (prepared) return true
+		if (permanent || !driver) return false
+		if (!preparing) {
+			const Driver = driver
+			preparing = (async () => {
+				try {
+					await ensureDatabase(path, Driver, busyTimeoutMs)
+					prepared = true
+					return true
+				} catch (error) {
+					if (!isTransientSqliteError(error)) permanent = true
+					return false
+				} finally {
+					preparing = undefined
 				}
-				const value = fn(db, at)
-				if (!readOnly) db.exec("COMMIT")
-				return value
-			} finally {
-				// Closing an unfinished transaction rolls it back.
-				db.close()
-			}
-		} catch (error) {
-			if (!isTransientSqliteError(error)) driver = undefined
-			return fallback
+			})()
 		}
+		return preparing
+	}
+	function attempt<T>(
+		fn: (db: DatabaseSync, at: number) => T,
+		fallback: T,
+		readOnly = false,
+	): { ok: boolean; value: T } {
+		if (!driver || permanent) return { ok: false, value: fallback }
+		const at = now()
+		if (!Number.isSafeInteger(at) || at < 0) return { ok: false, value: fallback }
+		let db: DatabaseSync | undefined
+		try {
+			db = new driver(path, { readOnly })
+			db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`)
+			if (!isValidSchema(db)) throw Error("Invalid post comment schema")
+			if (!readOnly) {
+				db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")
+			}
+			const value = fn(db, at)
+			if (!readOnly) db.exec("COMMIT")
+			return { ok: true, value }
+		} catch (error) {
+			// A transient lock keeps the driver for a later reopen/retry; corrupt or
+			// incompatible ledgers permanently fail closed.
+			if (!isTransientSqliteError(error)) permanent = true
+			return { ok: false, value: fallback }
+		} finally {
+			// Closing an unfinished transaction rolls it back.
+			try {
+				db?.close()
+			} catch {}
+		}
+	}
+	function transact<T>(fn: (db: DatabaseSync, at: number) => T, fallback: T, readOnly = false): T {
+		return attempt(fn, fallback, readOnly).value
 	}
 	const prune = (db: DatabaseSync, at: number) =>
 		db.prepare("DELETE FROM attempts WHERE at<=?").run(at - ttlMs)
-	transact((db, at) => {
-		if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
-			throw Error("Invalid post comment ledger")
-		prune(db, at)
-	}, undefined)
+	async function ensureValid(): Promise<boolean> {
+		if (!(await prepare())) return false
+		if (validated) return true
+		if (!validating) {
+			validating = (async () => {
+				const result = attempt((db, at) => {
+					if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
+						throw Error("Invalid post comment ledger")
+					prune(db, at)
+					return true
+				}, false)
+				if (result.ok) validated = true
+				return result.ok
+			})()
+			try {
+				return await validating
+			} finally {
+				validating = undefined
+			}
+		}
+		return validating
+	}
+	await ensureValid()
 
 	return {
 		has(key) {
 			if (!key.trim()) return true
+			// Fail closed until the optional ledger has opened and validated once.
+			if (!validated) return true
 			return transact(
 				(db, at) =>
 					!!db
@@ -133,6 +194,7 @@ export async function openPostCommentStore(
 		},
 		async claim(key) {
 			if (!key.trim()) return false
+			if (!(await ensureValid())) return false
 			return transact((db, at) => {
 				prune(db, at)
 				return (
@@ -151,6 +213,7 @@ export async function openPostCommentStore(
 				receipt > 0x7fffffff
 			)
 				return
+			if (!(await ensureValid())) return
 			transact((db) => {
 				db.prepare("UPDATE attempts SET receipt=? WHERE digest=? AND receipt IS NULL").run(
 					receipt,
@@ -160,5 +223,7 @@ export async function openPostCommentStore(
 		},
 		// Each write has already been committed before its promise resolves.
 		async flush() {},
+		ready: ensureValid,
+		permanentFailure: () => permanent,
 	}
 }

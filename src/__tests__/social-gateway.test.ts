@@ -91,6 +91,7 @@ type RoomPolicy = {
 	banMarkedPersonalChannel?: boolean
 	markedChannelTitle?: string
 	markedAuthorBio?: string
+	history?: boolean
 }
 
 async function start(
@@ -327,10 +328,19 @@ async function start(
 				? new Api.User({ id: bigInt(12), username: "sample_user" })
 				: { title: "Тест" }
 		},
-		getMessages: async (peer: unknown, query: { ids?: number[] }) => {
+		getMessages: async (
+			peer: unknown,
+			query: { ids?: number[]; limit?: number; offsetId?: number },
+		) => {
 			if (discussion) {
 				// GramJS keeps one slot per requested ID, including erased messages.
 				if (cleanSpamAfterBan && query?.ids) return query.ids.map((id) => discussion.rows.get(id))
+				if (roomPolicy.history && !query?.ids) {
+					return [...discussion.rows.values()]
+						.filter((row) => row && (!query.offsetId || row.id < query.offsetId))
+						.sort((a, b) => b.id - a.id)
+						.slice(0, query.limit ?? 50)
+				}
 				const rows = (query?.ids ?? []).flatMap((id) => discussion.rows.get(id) ?? [])
 				if (crocodile && peer === inputChat) {
 					for (const row of rows) {
@@ -774,6 +784,11 @@ async function start(
 					"You are not authorized to use this owner-only command.\nAsk the operator to set commands.ownerAllowFrom.",
 				)
 			if (ctxPayload.RawBody === "Юки, когда патч") await plain("могу поискать дату выхода")
+			if (ctxPayload.RawBody === "какой выбрать цвет?") {
+				await beforeAnswer?.()
+				await plain("синий")
+			}
+			if (ctxPayload.RawBody === "какой цвет лучше?") await plain("зелёный")
 			if (discussion) {
 				if (ctxPayload.RawBody === "Юки, отзовись") await plain("я тут")
 				if (ctxPayload.RawBody === "я тут") await plain("а я здесь")
@@ -2489,6 +2504,74 @@ it("does not swallow a юки message after a message about a person named Yui",
 	await inbound(20, "Юки?")
 	assert.equal(turns.at(-1)?.RawBody, "Юки?")
 })
+it("delivers a late standalone name correction as a call in its own batch", async (t) => {
+	const { inbound, turns } = await start(t)
+	await inbound(20, "как юик")
+	await inbound(20, "ой")
+	await inbound(20, "Юки")
+	const correction = turns.find((turn) => turn.RawBody === "Юки")
+	assert.ok(correction)
+	assert.equal(correction.WasMentioned, true)
+	assert.match(String(correction.GroupSystemPrompt), /исправил опечатку/u)
+})
+it("collapses queued always-group questions to the newest and lets it answer when the chat is quiet", async (t) => {
+	const gate = Promise.withResolvers<void>()
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		() => gate.promise,
+		false,
+		false,
+		1,
+		false,
+		false,
+		false,
+		false,
+		true,
+	)
+	const topic = { replyTo: { forumTopic: true, replyToMsgId: 10 } }
+	const first = await f.push(7, "Юки, помоги выбрать", topic)
+	await until(() => f.turns.length === 1)
+	const q1 = await f.push(20, "какой выбрать цвет?")
+	const q2 = await f.push(21, "какой цвет лучше?")
+	await delay(25)
+	gate.resolve()
+	await Promise.all([first, q1, q2].map(f.checkpoint))
+	assert.deepEqual(
+		f.turns.map((turn) => turn.RawBody),
+		["Юки, помоги выбрать", "какой цвет лучше?"],
+	)
+	assert.ok(f.sent.includes("зелёный"))
+	assert.equal(f.sent.includes("синий"), false)
+})
+it("skips an always-group question when another speaker moves the chat on", async (t) => {
+	const gate = Promise.withResolvers<void>()
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		() => gate.promise,
+		false,
+		false,
+		1,
+		false,
+		false,
+		false,
+		false,
+		true,
+	)
+	const ask = await f.push(20, "какой выбрать цвет?")
+	await until(() => f.turns.length === 1)
+	const newer = await f.push(21, "уже выбрали синий")
+	gate.resolve()
+	await Promise.all([ask, newer].map(f.checkpoint))
+	assert.equal(f.sent.includes("синий"), false)
+})
 it("does not pace staff work or memory controls", async (t) => {
 	const { inbound, typing, sent } = await start(t, ["7"], true, false, 0, undefined, true, true)
 	await inbound(7, "Юки, проверь варны @username")
@@ -2971,6 +3054,64 @@ it("passes the current comment, its addressee and the original post separately, 
 	assert.equal(turn.RawBody, "Юки, о чём они?")
 	assert.equal(turn.CommandBody, turn.RawBody)
 	assert.doesNotMatch(String(turn.GroupSystemPrompt), /Постер второго сезона/)
+})
+it("scopes channel comment history to the post root and includes the root post as untrusted context", async (t) => {
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		1,
+		true,
+		false,
+		false,
+		false,
+		false,
+		false,
+		false,
+		{ history: true },
+	)
+	const now = Math.floor(Date.now() / 1000)
+	const source = new Api.PeerChannel({ channelId: bigInt(1987654321) })
+	const peerId = f.rows!.get(70)!.peerId
+	f.rows!.set(
+		90,
+		new Api.Message({
+			id: 90,
+			date: now,
+			peerId,
+			fromId: source,
+			fwdFrom: new Api.MessageFwdHeader({ fromId: source, channelPost: 400, date: now }),
+			message: "Анонс третьего сезона",
+		}),
+	)
+	f.rows!.set(
+		91,
+		new Api.Message({
+			id: 91,
+			date: now,
+			peerId,
+			fromId: new Api.PeerUser({ userId: bigInt(28) }),
+			replyTo: new Api.MessageReplyHeader({ replyToMsgId: 90 }),
+			message: "третий сезон когда?",
+		}),
+	)
+	await f.inbound(20, "Юки, отзовись", { replyTo: { replyToMsgId: 91, replyToTopId: 90 } })
+	const postB = String(f.turns.at(-1)?.BodyForAgent)
+	assert.match(postB, /Анонс третьего сезона/)
+	assert.match(postB, /третий сезон когда\?/)
+	assert.doesNotMatch(postB, /Постер второго сезона/)
+	assert.doesNotMatch(postB, /это второй сезон/)
+	await f.inbound(20, "Юки, отзовись", { replyTo: { replyToMsgId: 70 } })
+	const postA = String(f.turns.at(-1)?.BodyForAgent)
+	assert.match(postA, /Постер второго сезона/)
+	assert.match(postA, /это второй сезон/)
+	assert.doesNotMatch(postA, /Анонс третьего сезона/)
+	assert.doesNotMatch(postA, /третий сезон когда\?/)
 })
 it("keeps a bare group forward and side conversation quiet but admits explicit follow-ups", async (t) => {
 	const { inbound, turns } = await startDiscussion(t)

@@ -216,6 +216,30 @@ it("does not retry an ambiguous send but can recover a transient pre-send failur
 	assert.equal(attempts, 2)
 })
 
+it("keeps a failed comment in its retry store without a new page offer", async () => {
+	const m = root(),
+		{ deps, advance, deliveries } = simulate([m])
+	let attempts = 0
+	deps.send = async (task) => {
+		attempts++
+		if (attempts === 1) throw Error("offline")
+		await deps.store.claim(task.key)
+		deliveries.push(task)
+		return "sent"
+	}
+	const service = createPostComments(deps)
+	assert.equal(await service.accept(m, room), false)
+	advance(30)
+	assert.equal(await service.accept(m, room), false)
+	assert.equal(attempts, 1)
+	advance(70)
+	await service.retry()
+	assert.equal(attempts, 2)
+	assert.equal(deliveries.length, 1)
+	await service.retry()
+	assert.equal(attempts, 2)
+})
+
 it("rejects an anonymous administrator or a channel set as the default posting identity", async () => {
 	const address = new Api.InputPeerChannel({ channelId: bigInt(4567), accessHash: bigInt.one })
 	for (const [anonymous, sendAs, ok] of [

@@ -21,6 +21,8 @@ export interface PendingChatTurn {
 	task: () => Promise<void>
 	resolve: () => void
 	reject: (error: unknown) => void
+	/** Priority turns with the same key collapse to the newest queued one. */
+	coalesceKey?: string
 }
 
 export interface LatestChatTurnQueue {
@@ -28,6 +30,15 @@ export interface LatestChatTurnQueue {
 	pending: Map<string, PendingChatTurn>
 	priority?: Map<string, PendingChatTurn[]>
 }
+
+export interface LatestChatTurnOptions {
+	priority?: boolean
+	/** Replaces an already queued priority turn with the same key (chat/topic). */
+	coalesce?: string
+}
+
+/** Bound the priority backlog per chat; oldest coalescable entries are dropped first. */
+export const MAX_PRIORITY_TURNS = 6
 
 export function createLatestChatTurnQueue(): LatestChatTurnQueue {
 	return {
@@ -76,15 +87,17 @@ function runLatestTurn(queue: LatestChatTurnQueue, chatId: string, first: Pendin
 /**
  * One worker per chat. Priority turns run FIFO before the newest background
  * turn. Replaced background callers resolve without running their tasks.
+ * Priority turns with the same `coalesce` key replace the queued older one,
+ * and the pending priority depth is capped per chat.
  */
 export function enqueueLatestChatTurn(
 	queue: LatestChatTurnQueue,
 	chatId: string,
 	task: () => Promise<void>,
-	options: { priority?: boolean } = {},
+	options: LatestChatTurnOptions = {},
 ): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
-		const entry: PendingChatTurn = { task, resolve, reject }
+		const entry: PendingChatTurn = { task, resolve, reject, coalesceKey: options.coalesce }
 		if (!queue.running.has(chatId)) {
 			runLatestTurn(queue, chatId, entry)
 			return
@@ -92,7 +105,19 @@ export function enqueueLatestChatTurn(
 		if (options.priority) {
 			queue.priority ??= new Map()
 			const turns = queue.priority.get(chatId) ?? []
+			if (options.coalesce !== undefined) {
+				const replaced = turns.findIndex((turn) => turn.coalesceKey === options.coalesce)
+				if (replaced >= 0) {
+					const [older] = turns.splice(replaced, 1)
+					older?.resolve()
+				}
+			}
 			turns.push(entry)
+			while (turns.length > MAX_PRIORITY_TURNS) {
+				const soft = turns.findIndex((turn) => turn.coalesceKey !== undefined)
+				const [dropped] = turns.splice(Math.max(soft, 0), 1)
+				dropped?.resolve()
+			}
 			queue.priority.set(chatId, turns)
 			return
 		}

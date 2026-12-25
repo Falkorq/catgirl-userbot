@@ -6,7 +6,7 @@ import { Api, type TelegramClient } from "telegram"
 import { resolveConfig } from "../config.js"
 import type { GroupSource } from "../group-operations.js"
 import { createPublicationDialogue } from "../publication-dialogue.js"
-import { materialCurrent } from "../publication-material.js"
+import { isFramingBubble, materialCurrent } from "../publication-material.js"
 
 const room = "-10044567"
 const main = { id: "-10044111", handle: "main_feed", style: "main", automatic: true }
@@ -551,6 +551,69 @@ it("never publishes a clarifying question as the post", async () => {
 	assert.ok(orphan?.kind === "cancel")
 	assert.match(orphan.text, /не было текста поста|черновик/iu)
 	assert.equal(f.sent.length + g.sent.length + h.sent.length, 0)
+})
+
+it("keeps real draft questions that merely mention framing words and filters only whole framing bubbles", async () => {
+	for (const framing of [
+		"в какой канал?",
+		"как тебе?",
+		"куда постить?",
+		"как тебе такое?",
+		"в основной или в щитпост?",
+		"что думаешь?",
+		"нормально?",
+	])
+		assert.equal(isFramingBubble(framing), true, framing)
+	for (const content of [
+		"Что нового в канале?",
+		"Как тебе такой монтаж?",
+		"Куда катится монтаж?",
+		"Отправляем новый выпуск?",
+		"Публикуем новый выпуск?",
+		"Как вам наш новый канал?",
+		"Когда отправляемся в поездку?",
+	])
+		assert.equal(isFramingBubble(content), false, content)
+
+	const publishBubbles = async (bubbles: string[], expected: string) => {
+		const f = fixture()
+		const draft = f.request("юки подготовь пост про монтаж", 10)
+		const rows = bubbles.map((message, index) => ({
+			id: 11 + index,
+			out: true,
+			chatId: room,
+			senderId: "11",
+			message,
+			entities: [],
+		}))
+		for (const row of rows) f.store.remember(draft, row.id, row.message)
+		f.client.getInputEntity = async () =>
+			new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) })
+		f.client.getMessages = (async (_peer: unknown, opts: { ids: number[] }) =>
+			opts.ids.map((id) => rows.find((row) => row.id === id))) as never
+		let opts: Record<string, unknown> | undefined
+		f.client.sendMessage = (async (_peer: unknown, o: Record<string, unknown>) => {
+			opts = o
+			return { id: 101, chatId: main.id }
+		}) as never
+		const publish = f.store.resolve(f.request("юки запости это в @main_feed", 30, "11"))
+		assert.ok(publish?.kind === "publish", bubbles.join(" | "))
+		assert.equal(await publish.run(f.client, f.runtime), "запостила в основной")
+		assert.equal(opts?.message, expected, bubbles.join(" | "))
+		assert.equal(f.modelInputs.length, 0)
+	}
+	for (const content of [
+		"Что нового в канале?",
+		"Как тебе такой монтаж?",
+		"Куда катится монтаж?",
+		"Отправляем новый выпуск?",
+		"Публикуем новый выпуск?",
+	])
+		await publishBubbles([content], content)
+	await publishBubbles(
+		["вот вариант:", "Утро монтажёра", "Как тебе такой монтаж?"],
+		"Утро монтажёра\n\nКак тебе такой монтаж?",
+	)
 })
 
 it("publishes multi-bubble drafts up to 4096 and explains genuinely too long drafts", async () => {

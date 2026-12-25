@@ -115,7 +115,7 @@ function hasBadge(normalized: string): boolean {
 // NSFW context. "Мне 18+", "18+ студент", "18+ игры" and "18+ арт" are
 // ordinary text; a false negative here is safer than a wrongful permanent ban.
 const BIO_NSFW_CONTEXT =
-	/(?<![\p{L}\p{N}])(?:nsfw|porn\p{L}*|xxx|hentai|хентай|порн\p{L}*|секс(?:а|у|ом|е)?|секс[- ]?(?:бот\p{L}*|чат\p{L}*|знакомств\p{L}*|видео|фото|услуг\p{L}*|досуг|игрушк\p{L}*)|эрот\p{L}*|интим\p{L}*|онлифанс\p{L}*|онли|onlyfans|only\s*fans|слив(?:ы|а|у|ом|е)?|взросл\p{L}*|раздет\p{L}*|разден\p{L}*|раздева\p{L}*|мастурб\p{L}*|вебкам\p{L}*|проститут\p{L}*|эскортниц\p{L}*|шлю[хш]\p{L}*|похотлив\p{L}*|сиськ\p{L}*|сисек|голых|голые|голую|голая|ню)(?![\p{L}])/iu
+	/(?<![\p{L}\p{N}])(?:nsfw|porn\p{L}*|xxx|порн\p{L}*|онлифанс\p{L}*|онли|onlyfans|only\s*fans|только\s+для\s+взрослых|слив(?![\p{L}])\s+(?:фото|приват\p{L}*|порн\p{L}*|видео)|(?:секс|интим|эрот)[- ]?бот\p{L}*|вебкам\p{L}*|проститут\p{L}*|эскортниц\p{L}*|шлю[хш]\p{L}*|похотлив\p{L}*)(?![\p{L}])/iu
 
 function bioMarked(normalized: string): boolean {
 	if (/🔞/u.test(normalized)) return true

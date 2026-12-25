@@ -20,11 +20,10 @@ function normalize(text: string | null | undefined): string {
 const NSFW_UNDRESS = String.raw`(?<![\p{L}])разде(?:нет|ну|нешь|нете|нут|нь|ньте|ть|ться|ва(?:ет|ю|ют|й|йте|ть|ться)?)(?![\p{L}])`
 const NSFW_STEMS = new RegExp(
 	[
-		String.raw`(?<![\p{L}])(?:порн|шлю[хш]|похотлив|мастурб|вебкам|проститут|эскортниц|хентай|сиськ|сисек|дроч|onlyfans|porn|hentai|undress)\p{L}*`,
+		String.raw`(?<![\p{L}])(?:порн|шлю[хш]|похотлив|мастурб|вебкам|проститут|эскортниц|хентай|сиськ|сисек|дроч|onlyfans|porn|hentai)\p{L}*`,
 		NSFW_UNDRESS,
 		String.raw`(?<![\p{L}])раздет\p{L}*\s+(?:девушк|девчонк|баб|телок|телк|мужик|парн|фото|видео)\p{L}*`,
 		String.raw`(?<![\p{L}])only\s*fans(?![\p{L}])`,
-		String.raw`(?<![\p{L}])nudes?(?![\p{L}])`,
 		String.raw`(?<![\p{L}])(?:голых|голые|голая|голую|голой)\s+(?:девушк|девчонк|баб|телок|телк|мамк|фото|видео|слив)\p{L}*`,
 		String.raw`(?<![\p{L}])(?:секс|интим|эрот)[- ]?бот\p{L}*`,
 		String.raw`(?:18\s*\+|nsfw)[- ]?бот\p{L}*`,
@@ -35,12 +34,15 @@ const NSFW_STEMS = new RegExp(
 
 // Bio-only checks are deliberately narrower than channel-title checks: an
 // anime fan with "люблю хентай" in a bio is not a spam bot. Unambiguous adult
-// promo is matched directly; generic adult words need promo/bot context.
+// promo is matched directly; generic adult words need a real promo/CTA token
+// (18+ alone, nsfw, an @handle, "канал"/"чат"/"сайт" or "пишите" are not).
 const NSFW_BIO_STRONG = new RegExp(
 	[
 		String.raw`(?<![\p{L}])(?:шлю[хш]|похотлив|вебкам|проститут|эскортниц|onlyfans)\p{L}*`,
 		String.raw`(?<![\p{L}])only\s*fans(?![\p{L}])`,
 		NSFW_UNDRESS,
+		String.raw`(?<![\p{L}])(?:секс|интим|эрот)[- ]?бот\p{L}*`,
+		String.raw`(?<![\p{L}])(?:порн|мастурб|хентай|сиськ|сисек|дроч|porn|hentai|undress)\p{L}*\s*[- ]?бот\p{L}*`,
 		String.raw`(?:18\s*\+|nsfw)[- ]?бот\p{L}*`,
 		String.raw`(?<![\p{L}])бот\p{L}*\s*(?:18\s*\+|nsfw)`,
 	].join("|"),
@@ -55,14 +57,15 @@ const NSFW_BIO_OTHER = new RegExp(
 	"u",
 )
 const NSFW_BIO_PROMO =
-	/(?<![\p{L}])(?:18\s*\+|nsfw|бот|канал|чат|сайт|пиши(?:те)?|жми(?:те)?|переходи(?:те)?|заходи(?:те)?|подпиш|бесплатн|попробуй|промокод|ссылк|t\.me|@[a-z0-9_]{3,}|только для взрослых|знакомств|услуг|досуг)\p{L}*|🔞/u
+	/(?<![\p{L}])(?:бесплатн\p{L}*|попробуй(?:те)?|промокод\p{L}*|переходи(?:те)?|заходи(?:те)?|жми(?:те)?|подпиш\p{L}*|ссылк\p{L}*|t\.me|только\s+для\s+взрослых)(?![\p{L}])|🔞/u
 
 // Softer adult words only count in a channel title with promo context, so a
 // normal art or sex-education channel is not flagged by a single stem.
 const NSFW_TITLE_EXTRA = new RegExp(
 	[
 		String.raw`(?<![\p{L}])(?:секс|интим|эрот)\p{L}*\s*[- ]?\s*(?:бот|чат|знакомств|видео|фото|услуг|досуг|массаж|игрушк|онлайн|стрим|клуб|шоп)\p{L}*`,
-		String.raw`(?<![\p{L}])слив\p{L}*\s+(?:голых|голые|приват|порн|эрот|интим|18\s*\+|девуш|телок|фото|видео)\p{L}*`,
+		String.raw`(?<![\p{L}])слив(?![\p{L}])\s+(?:голых|голые|приват|порн|эрот|интим|18\s*\+|девуш|телок|фото|видео)\p{L}*`,
+		String.raw`(?<![\p{L}])(?:undress|nudes?)(?![\p{L}])\s*(?:ai|ии|bot|бот|18\s*\+|nsfw)|(?<![\p{L}])(?:ai|ии|bot|бот|18\s*\+|nsfw)[\s-]*(?:undress|nudes?)(?![\p{L}])`,
 		String.raw`(?<![\p{L}])sex[- ]?(?:bot|chat|cam|video|dating|porn)\p{L}*`,
 	].join("|"),
 	"u",
@@ -72,8 +75,8 @@ const VPN = /(?<![\p{L}\p{N}])(?:vpn|впн)(?![\p{L}\p{N}])/u
 
 const VPN_PROMO = new RegExp(
 	[
-		String.raw`(?<![\p{L}])(?:бесплатн\p{L}*|попробуй(?:те)?|промокод\p{L}*|подписк\p{L}*|подписаться|подпишись|подписывайся|подписывайтесь|тариф\p{L}*|скидк\p{L}*|бонус\p{L}*|пробн\p{L}*|халяв\p{L}*|даром|жми(?:те)?|переходи(?:те)?|заходи(?:те)?|подключайся|подключайтесь|пиши(?:те)?|trial|free)(?![\p{L}])`,
-		String.raw`\d+\s*(?:дн\p{L}*|день|сут\p{L}*|месяц\p{L}*|недел\p{L}*|лет|год\p{L}*)`,
+		String.raw`(?<![\p{L}])(?:бесплатн\p{L}*|попробуй(?:те)?|промокод\p{L}*|подписк\p{L}*|подписаться|подпишись|подписывайся|подписывайтесь|тариф\p{L}*|халяв\p{L}*|даром|жми(?:те)?|переходи(?:те)?|заходи(?:те)?|подключайся|подключайтесь|пиши(?:те)?|t\.me|ссылк\p{L}*)(?![\p{L}])`,
+		String.raw`\d+\s*(?:дн\p{L}*|день|сут\p{L}*|месяц\p{L}*|недел\p{L}*)`,
 	].join("|"),
 	"u",
 )

@@ -1254,9 +1254,13 @@ it("removes comments from NSFW and VPN spam-bot channels without a model turn", 
 it("lets comments from normal channels and ordinary 18+ bios continue as regular turns", async (t) => {
 	for (const [title, bio] of [
 		["Nyan канал", "Мой блог об аниме"],
+		["Nyan канал", "Мне 18+, люблю хентай и аниме"],
+		["Nyan канал", "люблю хентай, @anya"],
+		["Мой блог об аниме", "18+, люблю сливы"],
 		["Astrea | Аниме Новости", "Мне 18+"],
 		["Художник | Арт", "18+ арт"],
 		["Как настроить VPN", "для телефона, ноутбука и планшета"],
+		["VPN", "25 лет"],
 	]) {
 		const { push, checkpoint, profileCalls, staffActions, deletions, turns, rows } =
 			await startModeratedDiscussion(t, {

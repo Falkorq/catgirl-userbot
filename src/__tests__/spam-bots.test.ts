@@ -29,17 +29,41 @@ describe("spam-bot channel and bio classifier", () => {
 			"VPN подписка",
 			"VPN тариф",
 			"Byte VPN — попробуй бесплатно",
+			"AI Undress",
+			"Undress AI",
+			"Undress bot",
+			"Nudes 18+",
+			"Byte VPN — скидка, переходи t.me/byte",
 		]) {
 			assert.equal(spamBotChannel(title), true, title)
 		}
 		for (const bio of [
 			"твоя похотливая дырка",
-			"порно 18+",
 			"порно бот",
 			"Byte VPN ⚡ 10 дней бесплатно",
 			"VPN безлимит, промокод YUKI",
+			"хентай, бесплатно, переходи t.me/x",
+			"люблю хентай, жми ссылку",
 		]) {
 			assert.equal(spamBotBio(bio), true, bio)
+		}
+	})
+
+	it("requires a real promo/CTA token for soft NSFW bio stems", () => {
+		for (const bio of [
+			"Мне 18+, люблю хентай и аниме",
+			"люблю хентай, @anya",
+			"люблю аниме, хентай, 18+",
+			"люблю хентай, пишите в лс",
+			"NSFW, люблю хентай",
+			"люблю хентай, канал про аниме",
+			"люблю хентай, чат",
+			"люблю хентай, сайт",
+			"порно 18+",
+			"undress, 18+",
+			"nudes, @anya",
+		]) {
+			assert.equal(spamBotBio(bio), false, bio)
 		}
 	})
 
@@ -57,6 +81,12 @@ describe("spam-bot channel and bio classifier", () => {
 			["Блог о путешествиях", "18+ лет, люблю котиков"],
 			["Кулинария", "для телефона, ноутбука и планшета"],
 			["Byte VPN", "для телефона, ноутбука и планшета"],
+			["Сливки фото", "торт на заказ"],
+			["Nudes", "фотограф"],
+			["Undress", "театральный блог"],
+			["VPN", "25 лет"],
+			["VPN и безопасность", "мне 25 лет"],
+			["VPN", "люблю VPN и скидки"],
 			["Обычный канал", "Эксперт в своей области. Делюсь практическим опытом."],
 		] as const) {
 			assert.equal(spamBotChannel(title, bio), false, `${title} / ${bio}`)
@@ -72,6 +102,12 @@ describe("spam-bot channel and bio classifier", () => {
 			"Эксперт в своей области. Делюсь практическим опытом.",
 			"для телефона, ноутбука и планшета",
 			"VPN для телефона, ноутбука и планшета",
+			"VPN, 25 лет",
+			"Разбираюсь в VPN, 30 лет, пишу код",
+			"люблю VPN и скидки",
+			"VPN, free",
+			"VPN, бонус",
+			"VPN trial",
 			"люблю секс и рок-н-ролл",
 			"люблю хентай и аниме",
 			"порно",

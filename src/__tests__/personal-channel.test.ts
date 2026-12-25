@@ -333,6 +333,15 @@ it("requires unambiguous NSFW context for an 18+ bio badge", () => {
 		"NSFW",
 		"nsfw artist, node 18+",
 		"nsfw, 18+ лет",
+		"Мне 18+, взрослый человек",
+		"18+, взрослая жизнь",
+		"18+, люблю сливы",
+		"18+, люблю сливки",
+		"18+, люблю эротические рассказы",
+		"Мне 18+, люблю секс",
+		"18+, люблю интимные разговоры",
+		"Мне 18+, люблю хентай и аниме",
+		"люблю хентай, @anya",
 	]) {
 		assert.equal(markedTitle(bio, "bio"), false, bio)
 	}
@@ -342,7 +351,7 @@ it("requires unambiguous NSFW context for an 18+ bio badge", () => {
 		"nsfw 18+",
 		"порно 18+",
 		"18+ только для взрослых",
-		"слив 18+",
+		"слив фото 18+",
 		"художник 18+ nsfw",
 	]) {
 		assert.equal(markedTitle(bio, "bio"), true, bio)
@@ -354,7 +363,20 @@ it("requires unambiguous NSFW context for an 18+ bio badge", () => {
 })
 
 it("leaves ordinary 18+ bios clear without asking for a second profile read", async (t) => {
-	for (const about of ["Мне 18+", "18+ студент", "18+ игры", "18+ арт"]) {
+	for (const about of [
+		"Мне 18+",
+		"18+ студент",
+		"18+ игры",
+		"18+ арт",
+		"Мне 18+, взрослый человек",
+		"18+, люблю сливы",
+		"18+, люблю эротические рассказы",
+		"Мне 18+, люблю секс",
+		"Мне 18+, люблю хентай и аниме",
+		"люблю хентай, @anya",
+		"люблю аниме, хентай, 18+",
+		"люблю хентай, пишите в лс",
+	]) {
 		const f = fixture(t)
 		f.state.linked = false
 		f.state.profile.fullUser = full({ about, personalChannelId: undefined })
@@ -386,8 +408,12 @@ it("marks linked NSFW and VPN spam-bot channels and keeps normal channels clear"
 		["Astrea | Аниме Новости", "Мне 18+"],
 		["Художник | Арт", "18+ арт"],
 		["Python | Разработка", "18+ студент"],
+		["Nyan канал", "Мне 18+, люблю хентай и аниме"],
+		["Nyan канал", "люблю хентай, @anya"],
 		["Как настроить VPN", "для телефона, ноутбука и планшета"],
 		["Про VPN и безопасность", "VPN обсуждение"],
+		["VPN", "25 лет"],
+		["VPN и безопасность", "мне 25 лет"],
 	]) {
 		const f = fixture(t, title)
 		f.state.profile.fullUser = full({ about })

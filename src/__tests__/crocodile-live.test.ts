@@ -692,6 +692,73 @@ it("keeps player guesses separate and ignores their side control during a live c
 	assert.equal(f.game.focused(chatId), true)
 })
 
+it("records player guesses sent as replies and uses them for related clarifications", async () => {
+	const f = fixture()
+	const notice = f.start()
+	const clueMessage = f.message(host, clue)
+	let receipt = 0
+	assert.equal(
+		await f.input(host, clueMessage.message, {
+			message: clueMessage,
+			generate: async () => ["ёжик"],
+			send: async (word) => {
+				f.sent.push(word)
+				receipt = f.message("99", word).id
+				return receipt
+			},
+		}),
+		true,
+	)
+	const replyToClue = f.message(player, "морской ёж", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: clueMessage.id }),
+	})
+	assert.equal(
+		await f.input(player, replyToClue.message, {
+			message: replyToClue,
+			generate: async () => assert.fail("a player guess as a reply became a clue"),
+		}),
+		true,
+	)
+	const replyToAttempt = f.message(player, "дикобраз", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: receipt }),
+	})
+	assert.equal(await f.input(player, replyToAttempt.message, { message: replyToAttempt }), true)
+	const other = "23"
+	const replyToGuess = f.message(other, "лиса", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: replyToClue.id }),
+	})
+	assert.equal(await f.input(other, replyToGuess.message, { message: replyToGuess }), true)
+	const replyToStart = f.message(other, "крот", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: notice.id }),
+	})
+	assert.equal(await f.input(other, replyToStart.message, { message: replyToStart }), true)
+	const strayTarget = f.message(player, "посторонняя реплика").id
+	const unrelatedReply = f.message(other, "суслик", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: strayTarget }),
+	})
+	assert.equal(await f.input(other, unrelatedReply.message, { message: unrelatedReply }), false)
+
+	const hints: string[] = []
+	const history: string[] = []
+	const clarification = f.message(host, "Нет, это не он", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: replyToClue.id }),
+	})
+	assert.equal(
+		await f.input(host, clarification.message, {
+			message: clarification,
+			generate: async (hint, _previous, _count, _signal, clues) => {
+				hints.push(hint)
+				history.push(...(clues ?? []))
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(hints, ["К слову морской ёж. Нет, это не он"])
+	assert.deepEqual(history, [clue])
+	assert.deepEqual(f.sent, ["ёжик"])
+})
+
 it("handles year and emoji clues", async () => {
 	const f = fixture()
 	f.start()

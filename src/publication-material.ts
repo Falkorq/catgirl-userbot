@@ -28,6 +28,38 @@ const failed =
 	/^(?:не получилось|не смогла|телеграм не подтвердил|не публиковала|запостила в |опубликовала в |готово,? (?:запостила|опубликовала)|в основной @|обновила пост)/iu
 const dangerous =
 	/(?:^|\n)\s*\/\w|\0|(?:api[_-]?key|sessionString|apiHash|access[_-]?token)\s*[:=]/iu
+const leadIn =
+	/^(?:вот|это|держи|лови|как вариант|вариант|черновик|набросала|накидала|собрала|подготовила|готовый|примерно так|примерно|так|ну вот)(?=\s|:|$)[^\n!?]{0,70}:\s*$/iu
+const questionFraming =
+	/(?:как тебе|как-то так|как идея|как вариант|что думаешь|как думаешь|что скажешь|(?<![\p{L}])норм(?:ально)?(?![\p{L}])|пойд[её]т|зайд[её]т|какой канал|в какой канал|(?<![\p{L}])куда(?![\p{L}])|в основной|в щитпост|в шитпост|в тгк|в канал|публик|запост|вылож|отправ|постить|сделать пост|понял|поняла)/iu
+const signoff =
+	/^(?:как[- ]?то так|надеюсь[, ]+(?:зайд[её]т|понравится|пригодится)|как тебе(?:\s+такое)?|оцени|что думаешь|норм|нормально|пойд[её]т|зайд[её]т|держи|вот)[!.,)…\s]*$/iu
+const offer =
+	/^(?:могу (?:ещ[её]|переписать|сократить|изменить|добавить|подправить)|если (?:нужно|надо|что)[^.\n]{0,80}(?:скажи|напиши|могу|перепишу|сокращу|поправлю)|скажи,? если что|дай знать)[^\n]{0,140}$/iu
+const clarifying =
+	/^(?:(?:юки|yuki)[,!\s]+)?(?:в какой (?:канал|тгк)|куда (?:постить|публиковать|отправлять|закинуть)|в основной или в (?:щит|шит)пост|в основной|в (?:щит|шит)пост)[?!.\s]*$/iu
+// Framing bubbles from the chat turn (lead-ins, feedback questions, offers to
+// rewrite) are not post content. Only the leading/trailing bubbles are trimmed;
+// a question inside a real multi-bubble draft stays.
+export function isFramingBubble(text: string) {
+	const trimmed = text.trim()
+	if (!trimmed) return true
+	if (
+		leadIn.test(trimmed) ||
+		signoff.test(trimmed) ||
+		offer.test(trimmed) ||
+		clarifying.test(trimmed)
+	)
+		return true
+	return trimmed.length <= 200 && /\?[!.)\s»"']*$/u.test(trimmed) && questionFraming.test(trimmed)
+}
+function trimFraming(parts: Part[]) {
+	let start = 0
+	let end = parts.length
+	while (start < end && isFramingBubble(parts[start]!.text)) start++
+	while (end > start && isFramingBubble(parts[end - 1]!.text)) end--
+	return parts.slice(start, end)
+}
 const currentTopic = (m: Api.Message) =>
 	m.replyTo?.forumTopic ? (m.replyTo.replyToTopId ?? m.replyTo.replyToMsgId) : undefined
 const eligible = (m: Api.Message, room: string, author: string, topic?: number) =>
@@ -100,12 +132,12 @@ export function createMaterials(now = Date.now) {
 		}
 		const { text, entities } = formatTelegramText(bubble)
 		const links = linkTargets(entities)
-		if (text.length > 4096 || dangerous.test(text)) {
+		if (!text.trim() || dangerous.test(text)) {
 			saved.delete(k)
 			return
 		}
 		if (previous?.request === p.message.id) {
-			if (previous.parts.length >= 10 || receipt <= previous.parts.at(-1)!.id) {
+			if (previous.parts.length >= 20 || receipt <= previous.parts.at(-1)!.id) {
 				saved.delete(k)
 				return
 			}
@@ -183,11 +215,19 @@ export function createMaterials(now = Date.now) {
 			const item = prior?.parts.find((row) => row.id === reply)
 			if (item && (item.text !== parent.message || item.links !== linkTargets(parent.entities)))
 				return "changed"
-			parts = item
-				? prior!.parts
-				: [{ id: reply, text: parent.message, links: linkTargets(parent.entities) }]
-		} else if (!p.message.replyTo && prior && prior.parts.every((row) => row.id < p.message.id))
-			parts = prior.parts
+			if (item) {
+				// The draft is the contiguous trimmed range of this turn; chat framing
+				// bubbles around it are never published, and a framing-only reply has no draft.
+				parts = trimFraming(prior!.parts)
+				if (!parts.length) return "nodraft"
+			} else {
+				if (isFramingBubble(parent.message ?? "")) return "nodraft"
+				parts = [{ id: reply, text: parent.message, links: linkTargets(parent.entities) }]
+			}
+		} else if (!p.message.replyTo && prior && prior.parts.every((row) => row.id < p.message.id)) {
+			parts = trimFraming(prior.parts)
+			if (!parts.length) return "nodraft"
+		}
 		if (!parts?.length) return "missing"
 		return {
 			parts: parts.map((row) => ({ ...row })),
@@ -206,29 +246,47 @@ export function createMaterials(now = Date.now) {
 		},
 	}
 }
-export async function materialCurrent(client: TelegramClient, accountId: string, m: Material) {
-	const peer = await resolveHistoryPeer(client, accountId, m.source)
-	const rows = await client.getMessages(peer, { ids: m.parts.map((r) => r.id) })
-	if (rows.length !== m.parts.length) return
+export type MaterialFailure =
+	"deleted" | "changed" | "entities" | "too-long" | "markup" | "unavailable"
+export type MaterialCheck =
+	{ ok: true; entities: Api.TypeMessageEntity[] } | { ok: false; reason: MaterialFailure }
+export function materialLength(m: Material) {
+	return (
+		m.parts.reduce((sum, part) => sum + part.text.length, 0) + 2 * Math.max(0, m.parts.length - 1)
+	)
+}
+export async function materialCurrent(
+	client: TelegramClient,
+	accountId: string,
+	m: Material,
+): Promise<MaterialCheck> {
+	if (materialLength(m) > 4096) return { ok: false, reason: "too-long" }
+	let rows: Api.Message[]
+	try {
+		const peer = await resolveHistoryPeer(client, accountId, m.source)
+		rows = await client.getMessages(peer, { ids: m.parts.map((r) => r.id) })
+	} catch {
+		return { ok: false, reason: "unavailable" }
+	}
+	if (rows.length !== m.parts.length) return { ok: false, reason: "deleted" }
 	const entities: Api.TypeMessageEntity[] = []
 	let offset = 0
 	for (const part of m.parts) {
 		const row = rows.find((item) => item?.id === part.id)
-		if (
-			!row ||
-			!eligible(row, m.source, m.author, m.topic) ||
-			row.message !== part.text ||
-			linkTargets(row.entities) !== part.links
-		)
-			return
+		if (!row) return { ok: false, reason: "deleted" }
+		if (row.message !== part.text || linkTargets(row.entities) !== part.links)
+			return { ok: false, reason: "changed" }
+		if (!eligible(row, m.source, m.author, m.topic)) return { ok: false, reason: "changed" }
 		for (const e of row.entities ?? []) {
-			if (e.offset < 0 || e.length < 1 || e.offset + e.length > part.text.length) return
+			if (e.offset < 0 || e.length < 1 || e.offset + e.length > part.text.length)
+				return { ok: false, reason: "markup" }
 			const copy = copyEntity(e, offset + e.offset, e.length)
-			if (copy) entities.push(copy)
-			else if (e instanceof Api.MessageEntityTextUrl) return
+			if (copy) {
+				entities.push(copy)
+				if (entities.length > 100) return { ok: false, reason: "entities" }
+			} else if (e instanceof Api.MessageEntityTextUrl) return { ok: false, reason: "markup" }
 		}
 		offset += part.text.length + 2
 	}
-	if (entities.length > 100) return
-	return entities
+	return { ok: true, entities }
 }

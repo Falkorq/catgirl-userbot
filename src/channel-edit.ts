@@ -2,6 +2,8 @@ import { Api, type TelegramClient } from "telegram"
 import { CustomFile } from "telegram/client/uploads.js"
 import type { Publication } from "./config.js"
 import { peerCache } from "./peer-cache.js"
+import { copyEntity } from "./post-format.js"
+import { formatTelegramText } from "./telegram-format.js"
 
 export type ChannelPostEdit = {
 	expected?: Api.Message
@@ -10,6 +12,7 @@ export type ChannelPostEdit = {
 	publication: Publication
 	messageId: number
 	text?: string
+	entities?: Api.TypeMessageEntity[]
 	removeLinks?: boolean
 	photo?: Buffer | Api.TypeMessageMedia
 	removeMedia?: boolean
@@ -65,6 +68,207 @@ function withoutLinks(text: string, entities: Api.TypeMessageEntity[]) {
 		return [new Entity({ ...e.originalArgs, offset, length })]
 	})
 	return { text: body, entities: kept }
+}
+
+function validBoundary(text: string, position: number) {
+	return (
+		position >= 0 &&
+		position <= text.length &&
+		!(
+			position > 0 &&
+			/[\uD800-\uDBFF]/u.test(text[position - 1]!) &&
+			/[\uDC00-\uDFFF]/u.test(text[position] ?? "")
+		)
+	)
+}
+
+type Tokenized = { tokens: string[]; starts: number[]; ends: number[] }
+function tokenize(text: string): Tokenized {
+	const tokens = text.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? []
+	const starts: number[] = []
+	const ends: number[] = []
+	let at = 0
+	for (const token of tokens) {
+		starts.push(at)
+		at += token.length
+		ends.push(at)
+	}
+	return { tokens, starts, ends }
+}
+
+// Match unchanged word/whitespace tokens with an LCS so entity bounds survive
+// small edits anywhere in a long post, not only a single common prefix/suffix.
+function matchedTokens(oldTokens: string[], newTokens: string[]) {
+	const mapping = new Int32Array(oldTokens.length).fill(-1)
+	let prefix = 0
+	while (
+		prefix < oldTokens.length &&
+		prefix < newTokens.length &&
+		oldTokens[prefix] === newTokens[prefix]
+	) {
+		mapping[prefix] = prefix
+		prefix++
+	}
+	let suffix = 0
+	while (
+		suffix < oldTokens.length - prefix &&
+		suffix < newTokens.length - prefix &&
+		oldTokens[oldTokens.length - 1 - suffix] === newTokens[newTokens.length - 1 - suffix]
+	) {
+		mapping[oldTokens.length - 1 - suffix] = newTokens.length - 1 - suffix
+		suffix++
+	}
+	const oldMiddle = oldTokens.length - prefix - suffix
+	const newMiddle = newTokens.length - prefix - suffix
+	if (oldMiddle <= 0 || newMiddle <= 0 || oldMiddle * newMiddle > 4_000_000) return mapping
+	const width = newMiddle + 1
+	const table = new Int32Array((oldMiddle + 1) * width)
+	for (let i = oldMiddle - 1; i >= 0; i--) {
+		for (let j = newMiddle - 1; j >= 0; j--) {
+			table[i * width + j] =
+				oldTokens[prefix + i] === newTokens[prefix + j]
+					? table[(i + 1) * width + (j + 1)]! + 1
+					: Math.max(table[(i + 1) * width + j]!, table[i * width + (j + 1)]!)
+		}
+	}
+	let i = 0
+	let j = 0
+	while (i < oldMiddle && j < newMiddle) {
+		if (oldTokens[prefix + i] === newTokens[prefix + j]) {
+			mapping[prefix + i] = prefix + j
+			i++
+			j++
+		} else if (table[(i + 1) * width + j]! >= table[i * width + (j + 1)]!) i++
+		else j++
+	}
+	return mapping
+}
+
+const exactLabelEntity = (e: Api.TypeMessageEntity) =>
+	e instanceof Api.MessageEntityCustomEmoji ||
+	e instanceof Api.MessageEntityTextUrl ||
+	e instanceof Api.MessageEntityMention ||
+	e instanceof Api.MessageEntityMentionName ||
+	e instanceof Api.MessageEntityUrl ||
+	e instanceof Api.MessageEntityPhone ||
+	e instanceof Api.MessageEntityEmail ||
+	e instanceof Api.MessageEntityCashtag ||
+	e instanceof Api.MessageEntityBotCommand ||
+	e instanceof Api.MessageEntityHashtag
+
+/** Re-aligns old entities onto unchanged words of the edited text. */
+export function remapEntities(
+	oldText: string,
+	oldEntities: readonly Api.TypeMessageEntity[],
+	newText: string,
+): Api.TypeMessageEntity[] {
+	const old = tokenize(oldText)
+	const next = tokenize(newText)
+	if (!old.tokens.length || !next.tokens.length) return []
+	const mapping = matchedTokens(old.tokens, next.tokens)
+	const mapStart = (position: number) => {
+		if (position < 0 || position >= oldText.length) return
+		for (let i = 0; i < old.tokens.length; i++) {
+			if (old.starts[i]! <= position && position < old.ends[i]!) {
+				const mapped = mapping[i]!
+				return mapped < 0 ? undefined : next.starts[mapped]! + (position - old.starts[i]!)
+			}
+		}
+	}
+	const mapEnd = (position: number) => {
+		if (position <= 0 || position > oldText.length) return
+		for (let i = 0; i < old.tokens.length; i++) {
+			if (old.starts[i]! < position && position <= old.ends[i]!) {
+				const mapped = mapping[i]!
+				return mapped < 0 ? undefined : next.starts[mapped]! + (position - old.starts[i]!)
+			}
+		}
+	}
+	const kept: Api.TypeMessageEntity[] = []
+	for (const e of oldEntities) {
+		if (
+			!Number.isInteger(e.offset) ||
+			!Number.isInteger(e.length) ||
+			e.offset < 0 ||
+			e.length <= 0 ||
+			e.offset + e.length > oldText.length
+		)
+			continue
+		if (!validBoundary(oldText, e.offset) || !validBoundary(oldText, e.offset + e.length)) continue
+		const a = mapStart(e.offset)
+		const b = mapEnd(e.offset + e.length)
+		if (a === undefined || b === undefined || b <= a) continue
+		if (!validBoundary(newText, a) || !validBoundary(newText, b)) continue
+		const label = oldText.slice(e.offset, e.offset + e.length)
+		if (exactLabelEntity(e) && newText.slice(a, b) !== label) continue
+		const copy = copyEntity(e, a, b - a)
+		if (copy) kept.push(copy)
+	}
+	return kept
+}
+
+export function mergeEditedEntities(
+	oldText: string,
+	oldEntities: readonly Api.TypeMessageEntity[] | null | undefined,
+	newText: string,
+	newEntities: readonly Api.TypeMessageEntity[] | null | undefined = [],
+): Api.TypeMessageEntity[] {
+	const merged: Api.TypeMessageEntity[] = []
+	const seen = new Set<string>()
+	const add = (e: Api.TypeMessageEntity) => {
+		if (e.offset < 0 || e.length <= 0 || e.offset + e.length > newText.length) return
+		const key = e.getBytes().toString("base64")
+		if (seen.has(key)) return
+		seen.add(key)
+		merged.push(e)
+	}
+	const linkEntity = (e: Api.TypeMessageEntity) =>
+		e instanceof Api.MessageEntityTextUrl ||
+		e instanceof Api.MessageEntityMentionName ||
+		e instanceof Api.MessageEntityUrl
+	const fresh = [...(newEntities ?? [])]
+	for (const e of fresh) add(e)
+	for (const e of remapEntities(oldText, oldEntities ?? [], newText)) {
+		if (
+			linkEntity(e) &&
+			fresh.some(
+				(n) => linkEntity(n) && n.offset < e.offset + e.length && e.offset < n.offset + n.length,
+			)
+		)
+			continue
+		add(e)
+	}
+	return merged.sort((a, b) => a.offset - b.offset || b.length - a.length)
+}
+
+/** Shared formatting/length logic for message-tool edits outside channel posts. */
+export function buildEditedMessage(
+	before: Pick<Api.Message, "message" | "entities" | "media">,
+	rawText: string,
+): { text: string; entities: Api.TypeMessageEntity[] } {
+	const formatted = formatTelegramText(rawText)
+	if (!formatted.text.trim()) throw new Error("Текст сообщения пустой")
+	const media = before.media
+	const hasMedia =
+		!!media &&
+		!(media instanceof Api.MessageMediaEmpty) &&
+		!(media instanceof Api.MessageMediaWebPage)
+	const limit = hasMedia ? 1024 : 4096
+	if (formatted.text.length > limit)
+		throw new Error(
+			hasMedia
+				? `Подпись к медиа не может быть длиннее 1024 символов (сейчас ${formatted.text.length})`
+				: `Текст сообщения не может быть длиннее 4096 символов (сейчас ${formatted.text.length})`,
+		)
+	return {
+		text: formatted.text,
+		entities: mergeEditedEntities(
+			before.message ?? "",
+			before.entities ?? [],
+			formatted.text,
+			formatted.entities,
+		),
+	}
 }
 
 export function attachment(m: Api.Message) {
@@ -239,16 +443,39 @@ export async function editChannelPost(o: ChannelPostEdit): Promise<Api.Message> 
 		throw Error("Пост изменился после чтения. Проверь актуальный текст перед правкой.")
 	const hasFile = original !== "" && original !== "preview"
 	if (o.removeMedia && !original) throw new Error("У поста нет медиа")
-	const text = o.text ?? before.message
-	const entities = text === before.message ? (before.entities ?? []) : []
+	const beforeText = before.message ?? ""
+	const beforeEntities = before.entities ?? []
+	const rawText = o.text ?? beforeText
+	let text = beforeText
+	let entities = beforeEntities
+	if (o.text !== undefined && (o.text !== beforeText || o.entities !== undefined)) {
+		if (o.entities) {
+			text = o.text
+			entities = mergeEditedEntities(beforeText, beforeEntities, text, o.entities)
+		} else {
+			const formatted = formatTelegramText(o.text)
+			text = formatted.text
+			entities = mergeEditedEntities(beforeText, beforeEntities, text, formatted.entities)
+		}
+	}
 	const body = o.removeLinks ? withoutLinks(text, entities) : { text, entities }
+	const willHaveMedia = !o.removeMedia && (hasFile || !!o.photo)
+	const maxLength = willHaveMedia ? 1024 : 4096
+	if (body.text.length > maxLength)
+		throw new Error(
+			willHaveMedia
+				? `Подпись к медиа не может быть длиннее 1024 символов (сейчас ${body.text.length})`
+				: `Текст поста не может быть длиннее 4096 символов (сейчас ${body.text.length})`,
+		)
 	if (!body.text.trim() && !o.photo && (!hasFile || o.removeMedia))
 		throw new Error("После правки пост окажется пустым")
+	const changedEntities = entityKeys(body.entities).join() !== entityKeys(beforeEntities).join()
 	if (
 		!o.photo &&
 		!o.removeMedia &&
-		body.text === before.message &&
-		!(o.removeLinks && (original === "preview" || entities.some(isLink)))
+		body.text === beforeText &&
+		!changedEntities &&
+		!(o.removeLinks && (original === "preview" || beforeEntities.some(isLink)))
 	)
 		throw new Error("В посте нечего менять")
 
@@ -263,7 +490,7 @@ export async function editChannelPost(o: ChannelPostEdit): Promise<Api.Message> 
 		id: messageId,
 		message: body.text,
 		entities: body.entities,
-		noWebpage: o.removeLinks || o.removeMedia || (original === "" && text === before.message),
+		noWebpage: o.removeLinks || o.removeMedia || (original === "" && rawText === beforeText),
 		invertMedia: !o.removeMedia && "invertMedia" in before && before.invertMedia === true,
 		media: photo
 			? new Api.InputMediaPhoto({

@@ -6,6 +6,7 @@ import { Api, type TelegramClient } from "telegram"
 import { resolveConfig } from "../config.js"
 import type { GroupSource } from "../group-operations.js"
 import { createPublicationDialogue } from "../publication-dialogue.js"
+import { materialCurrent } from "../publication-material.js"
 
 const room = "-10044567"
 const main = { id: "-10044111", handle: "main_feed", style: "main", automatic: true }
@@ -443,6 +444,290 @@ it("keeps the approved draft's hidden links and UTF-16 offsets and detects link-
 		assert.equal(sent, changed ? 0 : 1)
 		assert.equal(f.modelInputs.length, 0)
 	}
+})
+
+it("publishes only draft content without chat framing or clarifying questions", async () => {
+	const f = fixture()
+	const draft = f.request("юки подготовь пост про утро монтажёра", 10)
+	const bubbles = [
+		"вот вариант:",
+		"**Утро монтажёра**",
+		"Кофе, таймлайн и тишина в дискорде",
+		"как тебе?",
+	]
+	const boldText = "Утро монтажёра"
+	const rows = [
+		{ id: 11, out: true, chatId: room, senderId: "11", message: "вот вариант:", entities: [] },
+		{
+			id: 12,
+			out: true,
+			chatId: room,
+			senderId: "11",
+			message: boldText,
+			entities: [new Api.MessageEntityBold({ offset: 0, length: boldText.length })],
+		},
+		{
+			id: 13,
+			out: true,
+			chatId: room,
+			senderId: "11",
+			message: "Кофе, таймлайн и тишина в дискорде",
+			entities: [],
+		},
+		{ id: 14, out: true, chatId: room, senderId: "11", message: "как тебе?", entities: [] },
+	]
+	for (const [index, bubble] of bubbles.entries()) f.store.remember(draft, 11 + index, bubble)
+	f.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) })
+	f.client.getMessages = (async (_peer: unknown, opts: { ids: number[] }) =>
+		opts.ids.map((id) => rows.find((row) => row.id === id))) as never
+	const opts: Record<string, unknown>[] = []
+	f.client.sendMessage = (async (_peer: unknown, o: Record<string, unknown>) => {
+		opts.push(o)
+		return { id: 101, chatId: main.id }
+	}) as never
+	const publish = f.store.resolve(f.request("юки запости это в @main_feed", 20, "11"))
+	assert.ok(publish?.kind === "publish")
+	assert.equal(await publish.run(f.client, f.runtime), "запостила в основной")
+	assert.equal(opts.length, 1)
+	assert.equal(opts[0].message, "Утро монтажёра\n\nКофе, таймлайн и тишина в дискорде")
+	assert.equal(opts[0].parseMode, false)
+	assert.deepEqual(
+		(opts[0].formattingEntities as Api.TypeMessageEntity[]).map((e) => [
+			e.className,
+			e.offset,
+			e.length,
+		]),
+		[["MessageEntityBold", 0, boldText.length]],
+	)
+	assert.equal(f.modelInputs.length, 0)
+
+	// Replying to the trailing chat question publishes the trimmed draft, never the question.
+	const g = fixture()
+	const replyDraft = g.request("юки подготовь пост про утро монтажёра", 10)
+	for (const [index, bubble] of bubbles.entries()) g.store.remember(replyDraft, 11 + index, bubble)
+	g.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) })
+	g.client.getMessages = (async (_peer: unknown, opts: { ids: number[] }) =>
+		opts.ids.map((id) => rows.find((row) => row.id === id))) as never
+	let replyOpts: Record<string, unknown> | undefined
+	g.client.sendMessage = (async (_peer: unknown, o: Record<string, unknown>) => {
+		replyOpts = o
+		return { id: 101, chatId: main.id }
+	}) as never
+	const replied = g.store.resolve({
+		...g.request("юки запости это в @main_feed", 21, "11", 14),
+		parent: rows[3] as unknown as Api.Message,
+	})
+	assert.ok(replied?.kind === "publish")
+	await replied.run(g.client, g.runtime)
+	assert.equal(replyOpts?.message, "Утро монтажёра\n\nКофе, таймлайн и тишина в дискорде")
+})
+
+it("never publishes a clarifying question as the post", async () => {
+	const f = fixture()
+	const draft = f.request("юки подготовь пост про утро монтажёра", 10)
+	f.store.remember(draft, 11, "в какой канал?")
+	const nonReply = f.store.resolve(f.request("юки запости это в @main_feed", 12, "11"))
+	assert.ok(nonReply?.kind === "cancel")
+	assert.match(nonReply.text, /не было текста поста|черновик/iu)
+	const g = fixture()
+	const other = g.request("юки подготовь пост про утро монтажёра", 10)
+	g.store.remember(other, 11, "в какой канал?")
+	const question = { id: 11, out: true, chatId: room, senderId: "11", message: "в какой канал?" }
+	const replyParent = { ...question } as unknown as Api.Message
+	const replied = g.store.resolve({
+		...g.request("юки запости это в @main_feed", 12, "11", 11),
+		parent: replyParent,
+	})
+	assert.ok(replied?.kind === "cancel")
+	assert.match(replied.text, /не было текста поста|черновик/iu)
+	const h = fixture()
+	const orphanParent = { ...question } as unknown as Api.Message
+	const orphan = h.store.resolve({
+		...h.request("юки запости это в @main_feed", 12, "11", 11),
+		parent: orphanParent,
+	})
+	assert.ok(orphan?.kind === "cancel")
+	assert.match(orphan.text, /не было текста поста|черновик/iu)
+	assert.equal(f.sent.length + g.sent.length + h.sent.length, 0)
+})
+
+it("publishes multi-bubble drafts up to 4096 and explains genuinely too long drafts", async () => {
+	const f = fixture()
+	const draft = f.request("юки подготовь пост для канала", 10)
+	const parts = ["а".repeat(1350), "б".repeat(1350), "в".repeat(1350)]
+	const rows = parts.map((message, index) => ({
+		id: 11 + index,
+		out: true,
+		chatId: room,
+		senderId: "11",
+		message,
+		entities: [],
+	}))
+	for (const row of rows) f.store.remember(draft, row.id, row.message)
+	f.client.getInputEntity = async () =>
+		new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) })
+	f.client.getMessages = (async (_peer: unknown, opts: { ids: number[] }) =>
+		opts.ids.map((id) => rows.find((row) => row.id === id))) as never
+	let opts: Record<string, unknown> | undefined
+	f.client.sendMessage = (async (_peer: unknown, o: Record<string, unknown>) => {
+		opts = o
+		return { id: 101, chatId: main.id }
+	}) as never
+	const publish = f.store.resolve(f.request("юки запости это в @main_feed", 30, "11"))
+	assert.ok(publish?.kind === "publish")
+	assert.equal(await publish.run(f.client, f.runtime), "запостила в основной")
+	assert.equal(opts?.message, parts.join("\n\n"))
+	assert.equal(String(opts?.message ?? "").length, 4054)
+	assert.equal(f.modelInputs.length, 0)
+
+	const g = fixture()
+	const bigDraft = g.request("юки подготовь пост для канала", 10)
+	const bigParts = ["я".repeat(1400), "я".repeat(1400), "я".repeat(1400)]
+	for (const [index, message] of bigParts.entries()) g.store.remember(bigDraft, 11 + index, message)
+	let sends = 0
+	g.client.sendMessage = (async () => {
+		sends++
+		return { id: 101, chatId: main.id }
+	}) as never
+	const tooLong = g.store.resolve(g.request("юки запости в @main_feed это", 30, "11"))
+	assert.ok(tooLong?.kind === "publish")
+	const answer = await tooLong.run(g.client, g.runtime)
+	assert.match(answer, /4096/u)
+	assert.match(answer, /длинн/iu)
+	assert.equal(sends, 0)
+	assert.equal(g.modelInputs.length, 0)
+
+	// A single oversized bubble must not wipe the previously saved draft.
+	const h = fixture()
+	const kept = h.request("юки подготовь пост для канала", 10)
+	h.store.remember(kept, 11, "первый абзац")
+	h.store.remember(kept, 12, "я".repeat(4200))
+	let keptSends = 0
+	h.client.sendMessage = (async () => {
+		keptSends++
+		return { id: 101, chatId: main.id }
+	}) as never
+	const keptPublish = h.store.resolve(h.request("юки запости в @main_feed это", 30, "11"))
+	assert.ok(keptPublish?.kind === "publish")
+	assert.match(await keptPublish.run(h.client, h.runtime), /4096/u)
+	assert.equal(keptSends, 0)
+})
+
+it("reports accurate materialCurrent failure causes", async () => {
+	const client = {
+		getInputEntity: async () =>
+			new Api.InputPeerChannel({ channelId: bigInt(44567), accessHash: bigInt(1) }),
+		getMessages: async (_peer: unknown, opts: { ids: number[] }) =>
+			opts.ids.map((id) => ({
+				id,
+				out: true,
+				chatId: room,
+				senderId: "11",
+				message: "текст поста",
+				entities: [],
+			})),
+	} as unknown as TelegramClient
+	const material = {
+		parts: [{ id: 11, text: "текст поста", links: "[]" }],
+		source: room,
+		author: "11",
+	}
+	assert.deepEqual(await materialCurrent(client, "material-test", material), {
+		ok: true,
+		entities: [],
+	})
+	client.getMessages = async () => [] as never
+	assert.deepEqual(await materialCurrent(client, "material-test", material), {
+		ok: false,
+		reason: "deleted",
+	})
+	client.getMessages = async () =>
+		[{ id: 11, out: true, chatId: room, senderId: "11", message: "другой", entities: [] }] as never
+	assert.deepEqual(await materialCurrent(client, "material-test", material), {
+		ok: false,
+		reason: "changed",
+	})
+	const many = "а".repeat(101)
+	client.getMessages = async () =>
+		[
+			{
+				id: 11,
+				out: true,
+				chatId: room,
+				senderId: "11",
+				message: many,
+				entities: Array.from(
+					{ length: 101 },
+					(_, index) => new Api.MessageEntityBold({ offset: index, length: 1 }),
+				),
+			},
+		] as never
+	assert.deepEqual(
+		await materialCurrent(client, "material-test", {
+			...material,
+			parts: [{ id: 11, text: many, links: "[]" }],
+		}),
+		{ ok: false, reason: "entities" },
+	)
+	assert.deepEqual(
+		await materialCurrent(client, "material-test", {
+			...material,
+			parts: [{ id: 11, text: "я".repeat(4097), links: "[]" }],
+		}),
+		{ ok: false, reason: "too-long" },
+	)
+	client.getMessages = async () =>
+		[
+			{
+				id: 11,
+				out: true,
+				chatId: room,
+				senderId: "11",
+				message: "текст поста",
+				entities: [new Api.MessageEntityBold({ offset: 5, length: 50 })],
+			},
+		] as never
+	assert.deepEqual(await materialCurrent(client, "material-test", material), {
+		ok: false,
+		reason: "markup",
+	})
+	client.getMessages = async () => {
+		throw Error("network")
+	}
+	assert.deepEqual(await materialCurrent(client, "material-test", material), {
+		ok: false,
+		reason: "unavailable",
+	})
+})
+
+it("formats isolated compose output and never sends literal Markdown", async () => {
+	const f = fixture()
+	let opts: Record<string, unknown> | undefined
+	f.client.sendMessage = (async (_peer: unknown, o: Record<string, unknown>) => {
+		opts = o
+		return { id: 101, chatId: main.id }
+	}) as never
+	f.runtime.llm.complete = async () =>
+		({
+			text: JSON.stringify({ text: "**Анонс** и ||секрет||" }),
+			provider: "opencode-go",
+			model: "deepseek-v4.1-flash",
+			agentId: "userbot",
+			execution: { mode: "direct-provider" },
+			stopReason: "stop",
+			usage: { totalTokens: 50 },
+		}) as never
+	const op = f.store.resolve(f.request("юки напиши пост в @main_feed про стрим"))
+	assert.ok(op?.kind === "publish")
+	assert.equal(await op.run(f.client, f.runtime), "запостила в основной")
+	assert.equal(opts?.message, "Анонс и секрет")
+	assert.equal(opts?.parseMode, false)
+	assert.deepEqual(
+		((opts?.formattingEntities ?? []) as Api.TypeMessageEntity[]).map((e) => e.className),
+		["MessageEntityBold", "MessageEntitySpoiler"],
+	)
 })
 
 it("keeps the just delivered draft for a destination-only request but permits a creative rewrite through the live agent", async () => {

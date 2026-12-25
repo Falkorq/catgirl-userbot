@@ -4,7 +4,12 @@ import bigInt from "big-integer"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import { Api, type TelegramClient } from "telegram"
 import { resolveConfig } from "../config.js"
-import { authorizedOperator, createGroupOperation, type GroupSource } from "../group-operations.js"
+import {
+	authorizedOperator,
+	claimsOperationSuccess,
+	createGroupOperation,
+	type GroupSource,
+} from "../group-operations.js"
 import { createTelegramUserbotTool } from "../index.js"
 import { parseChoice } from "../initiative-model.js"
 import { moderationTurn } from "../moderation-turn.js"
@@ -382,6 +387,172 @@ it("accepts a replied forwarded photo for set-profile-photo and explains oversiz
 	await assert.rejects(
 		big.op.execute(big.client, "set-profile-photo", {}),
 		/Картинка больше 10 МБ/u,
+	)
+})
+
+it("formats LLM-originated publish and caption text into Telegram entities", async () => {
+	const f = setup("юки напиши в щитпост анонс")
+	let sent: Record<string, unknown> | undefined
+	f.client.sendMessage = (async (_peer: unknown, options: Record<string, unknown>) => {
+		sent = options
+		return { id: 25, chatId: pub.id }
+	}) as never
+	await f.op.execute(f.client, "publish", {
+		chatId: "casual",
+		text: "**Анонс** и [сайт](https://example.com)",
+	})
+	assert.equal(sent?.message, "Анонс и сайт")
+	assert.equal(sent?.parseMode, false)
+	assert.deepEqual(
+		((sent?.formattingEntities ?? []) as Api.TypeMessageEntity[]).map((e) => [
+			e.className,
+			e.offset,
+			e.length,
+		]),
+		[
+			["MessageEntityBold", 0, 5],
+			["MessageEntityTextUrl", 8, 4],
+		],
+	)
+
+	const withPhoto = setup("юки отправь в щитпост подпись", {
+		message: message({ message: "юки отправь в щитпост подпись", media: photo }),
+	})
+	let fileSent: Record<string, unknown> | undefined
+	withPhoto.client.sendFile = (async (_peer: unknown, options: Record<string, unknown>) => {
+		fileSent = options
+		return { id: 25, chatId: pub.id }
+	}) as never
+	await withPhoto.op.execute(withPhoto.client, "send-file", {
+		chatId: "casual",
+		text: "**жирная** подпись",
+	})
+	assert.equal(fileSent?.caption, "жирная подпись")
+	assert.equal(fileSent?.parseMode, false)
+	assert.deepEqual(
+		((fileSent?.formattingEntities ?? []) as Api.TypeMessageEntity[]).map((e) => [
+			e.className,
+			e.offset,
+			e.length,
+		]),
+		[["MessageEntityBold", 0, 6]],
+	)
+})
+
+it("rejects overlong text or captions before claiming the send", async () => {
+	const textOp = setup("юки напиши в щитпост длинный пост")
+	let sends = 0
+	textOp.client.sendMessage = (async () => {
+		sends++
+		return { id: 25, chatId: pub.id }
+	}) as never
+	await assert.rejects(
+		textOp.op.execute(textOp.client, "publish", { chatId: "casual", text: "а".repeat(4097) }),
+		/4096/u,
+	)
+	assert.equal(textOp.op.started, false)
+	assert.equal(sends, 0)
+	const captionOp = setup("юки отправь в щитпост подпись", {
+		message: message({ message: "юки отправь в щитпост подпись", media: photo }),
+	})
+	captionOp.client.sendFile = (async () => {
+		sends++
+		return { id: 25, chatId: pub.id }
+	}) as never
+	await assert.rejects(
+		captionOp.op.execute(captionOp.client, "send-file", {
+			chatId: "casual",
+			text: "а".repeat(1025),
+		}),
+		/1024/u,
+	)
+	assert.equal(captionOp.op.started, false)
+	assert.equal(sends, 0)
+})
+
+it("keeps explicit user-typed literal post text literal", async () => {
+	const literal = setup("юки, запости в щитпост: **не жирный** текст")
+	assert.deepEqual(literal.op.literalPost, { chatId: "casual", text: "**не жирный** текст" })
+	let sent: Record<string, unknown> | undefined
+	literal.client.sendMessage = (async (_peer: unknown, options: Record<string, unknown>) => {
+		sent = options
+		return { id: 25, chatId: pub.id }
+	}) as never
+	await literal.op.execute(literal.client, "publish", literal.op.literalPost!)
+	assert.equal(sent?.message, "**не жирный** текст")
+	assert.deepEqual(sent?.formattingEntities, [])
+})
+
+it("recognizes success claims and their common paraphrases for failed operations", () => {
+	for (const text of [
+		"Пост опубликован",
+		"Пост опубликован в @main_feed",
+		"Всё вышло, пост уже в канале",
+		"В канале всё есть",
+		"Выложено",
+		"Готово!",
+		"Запостила",
+		"Отправила",
+		"Обновила пост",
+		"Запланировала",
+		"Убрала ссылку",
+		"Написала ему",
+	])
+		assert.equal(claimsOperationSuccess(text), true, text)
+	for (const text of [
+		"Не получилось опубликовать",
+		"Пост не опубликован",
+		"Телеграм не подтвердил действие",
+		"Пока не получилось, подтверждения нет",
+		"Я подготовила текст, но не отправила",
+		"Почему текст не в формате?",
+		"Как дела?",
+	])
+		assert.equal(claimsOperationSuccess(text), false, text)
+})
+
+it("formats edit-post text and preserves existing post formatting through the edit", async () => {
+	const f = setup("юки измени текст поста https://t.me/test_edits/77: **текст**")
+	const peerId = new Api.PeerChannel({ channelId: bigInt(41235) })
+	let current = new Api.Message({
+		id: 77,
+		post: true,
+		out: true,
+		peerId,
+		message: "старый текст",
+		entities: [new Api.MessageEntityBold({ offset: 0, length: 6 })],
+		date: 1,
+	})
+	f.client.getMessages = (async () => [current]) as never
+	const writes: Api.messages.EditMessage[] = []
+	f.client.invoke = (async (request: Api.messages.EditMessage) => {
+		assert.ok(request instanceof Api.messages.EditMessage)
+		writes.push(request)
+		current = new Api.Message({
+			id: 77,
+			post: true,
+			out: true,
+			peerId,
+			message: request.message,
+			entities: request.entities?.length ? request.entities : null,
+			editDate: 2,
+			date: 1,
+		})
+		return true
+	}) as never
+	assert.ok(f.op.postRef)
+	const result = await f.op.execute(f.client, "edit-post", {
+		text: "старый **текст**",
+	})
+	assert.match(result.content[0].text, /обновила пост/u)
+	assert.equal(writes.length, 1)
+	assert.equal(writes[0]!.message, "старый текст")
+	assert.deepEqual(
+		(writes[0]!.entities ?? []).map((e) => [e.className, e.offset, e.length]),
+		[
+			["MessageEntityBold", 0, 6],
+			["MessageEntityBold", 7, 5],
+		],
 	)
 })
 

@@ -4,7 +4,7 @@ import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { resolveConfig } from "../config.js"
 import { sendTextReply } from "../handler.js"
-import { createPostTurns, formatPost, postParts } from "../post-format.js"
+import { createPostTurns, formatPost, postParts, splitPostSource } from "../post-format.js"
 
 const original = "👥Персонаж:\n#Лиса | A\n👤Художник:\n#Artist\n\n⭐️Другие каналы: @SampleHub"
 const result = "👥Character:\n#Fox | A\n👤Artist:\n#Artist\n\n⭐️Other channels: @SampleHub"
@@ -217,15 +217,204 @@ it("honors the single-message limit and keeps a non-strict long translation comp
 		"в одном сообщении",
 		"не разбивай",
 	]) {
-		const post = createPostTurns()(turn(text))
+		const track = createPostTurns()
+		track(turn(request))
+		track(turn(original))
+		const post = track(turn(text))
 		assert.ok(post?.single, text)
+		assert.ok(post?.source, text)
 		assert.equal(postParts(post, full)[0].text, full)
 		const long = postParts(post, `${full}b`)
 		assert.equal(long.length, 1)
 		assert.match(long[0].text, /не помещается/u)
 	}
+	assert.equal(createPostTurns()(turn("не разбивай")), undefined)
 	const plain = postParts({ single: false }, `${full}b`)
 	assert.equal(plain.map((x) => x.text).join(""), `${full}b`)
+})
+
+it("maps partial inline styles proportionally into translated lines", () => {
+	const text = "Сегодня очень важно сделать это"
+	const source = {
+		text,
+		entities: [new Api.MessageEntityBold({ offset: text.indexOf("важно"), length: 5 })],
+	}
+	const out = formatPost({ single: false, source }, "Today it is important to do this")
+	assert.equal(out.text, "Today it is important to do this")
+	assert.equal(out.entities.length, 1)
+	assert.ok(out.entities[0] instanceof Api.MessageEntityBold)
+	assert.equal(
+		out.text.slice(out.entities[0].offset, out.entities[0].offset + out.entities[0].length),
+		"important",
+	)
+	const whole = formatPost(
+		{
+			single: false,
+			source: { text: "Важно", entities: [new Api.MessageEntityBold({ offset: 0, length: 5 })] },
+		},
+		"Important",
+	)
+	assert.deepEqual(
+		whole.entities.map((e) => [e.className, e.offset, e.length]),
+		[["MessageEntityBold", 0, 9]],
+	)
+	const linked = formatPost(
+		{
+			single: false,
+			source: {
+				text: "Скачай файл тут",
+				entities: [
+					new Api.MessageEntityTextUrl({ offset: 7, length: 4, url: "https://example.com" }),
+				],
+			},
+		},
+		"Download file here",
+	)
+	assert.deepEqual(
+		linked.entities.map((e) => [e.className, linked.text.slice(e.offset, e.offset + e.length)]),
+		[["MessageEntityTextUrl", "file"]],
+	)
+})
+
+it("preserves mention-name, phone, email, cashtag and bot command entities", () => {
+	const text = "Имя +79991234567 a@b.ru $AAPL /start"
+	const source = {
+		text,
+		entities: [
+			new Api.MessageEntityMentionName({ offset: 0, length: 3, userId: bigInt(777) }),
+			new Api.MessageEntityPhone({ offset: 4, length: 12 }),
+			new Api.MessageEntityEmail({ offset: 17, length: 6 }),
+			new Api.MessageEntityCashtag({ offset: 24, length: 5 }),
+			new Api.MessageEntityBotCommand({ offset: 30, length: 6 }),
+		],
+	}
+	const out = formatPost({ single: false, source }, text)
+	assert.deepEqual(
+		out.entities.map((e) => [e.className, out.text.slice(e.offset, e.offset + e.length)]),
+		[
+			["MessageEntityMentionName", "Имя"],
+			["MessageEntityPhone", "+79991234567"],
+			["MessageEntityEmail", "a@b.ru"],
+			["MessageEntityCashtag", "$AAPL"],
+			["MessageEntityBotCommand", "/start"],
+		],
+	)
+	const mention = out.entities[0]
+	assert.ok(mention instanceof Api.MessageEntityMentionName)
+	assert.equal(String(mention.userId), "777")
+	const translated = formatPost(
+		{
+			single: false,
+			source: {
+				text: "Звони +79991234567 или пиши a@b.ru",
+				entities: [
+					new Api.MessageEntityPhone({ offset: 6, length: 12 }),
+					new Api.MessageEntityEmail({ offset: 28, length: 6 }),
+				],
+			},
+		},
+		"Call +79991234567 or write a@b.ru",
+	)
+	assert.deepEqual(
+		translated.entities.map((e) => [
+			e.className,
+			translated.text.slice(e.offset, e.offset + e.length),
+		]),
+		[
+			["MessageEntityPhone", "+79991234567"],
+			["MessageEntityEmail", "a@b.ru"],
+		],
+	)
+})
+
+it("keeps the pending post on unrecognized chatter and splits on confirmation within TTL", () => {
+	const long = "а".repeat(5000)
+	for (const phrase of [
+		"давай",
+		"разбей",
+		"давай частями",
+		"ладно, дели",
+		"ок",
+		"по частям",
+		"разбей на части",
+		"отправь 2 сообщениями",
+	]) {
+		const track = createPostTurns()
+		track(turn(request))
+		track(turn(original))
+		const single = track(turn("отправь одним сообщением"))
+		assert.ok(single?.single && single.source, phrase)
+		const question = postParts(single, long)
+		assert.equal(question.length, 1)
+		assert.match(question[0].text, /не помещается/u)
+		const confirmed = track(turn(phrase))
+		assert.equal(confirmed?.split?.text, long, phrase)
+		assert.equal(confirmed?.single, false, phrase)
+		const parts = splitPostSource(confirmed!.split!)
+		assert.ok(parts.length >= 2, phrase)
+		assert.equal(parts.map((part) => part.text).join(""), long, phrase)
+		for (const part of parts) assert.ok(part.text.length <= 4096, phrase)
+		assert.equal(track(turn("давай")), undefined, phrase)
+	}
+	let now = 0
+	const track = createPostTurns(() => now)
+	track(turn(request))
+	track(turn(original))
+	const single = track(turn("отправь одним сообщением"))
+	assert.ok(single)
+	postParts(single, long)
+	assert.equal(track(turn("как дела")), undefined)
+	assert.equal(track(turn("спасибо")), undefined)
+	now += 1000
+	assert.equal(track(turn("давай"))?.split?.text, long)
+	now += 600_000
+	const expired = (() => {
+		let t = 0
+		const fresh = createPostTurns(() => t)
+		fresh(turn(request))
+		fresh(turn(original))
+		const one = fresh(turn("отправь одним сообщением"))
+		assert.ok(one)
+		postParts(one, long)
+		t += 600_001
+		return fresh(turn("давай"))
+	})()
+	assert.equal(expired, undefined)
+	const cancel = createPostTurns()
+	cancel(turn(request))
+	cancel(turn(original))
+	const cancelSingle = cancel(turn("отправь одним сообщением"))
+	assert.ok(cancelSingle)
+	postParts(cancelSingle, long)
+	assert.equal(cancel(turn("не разбивай")), undefined)
+	assert.equal(cancel(turn("давай")), undefined)
+})
+
+it("does not enter post mode for meta remarks about formatting without a draft", () => {
+	for (const text of [
+		"почему текст не в формате?",
+		"у тебя текст не в формате",
+		"сделай текст в формате списка",
+		"сохрани формат",
+		"напиши пост в формате",
+		"давай всё вместе",
+		"не разбивай",
+	])
+		assert.equal(createPostTurns()(turn(text)), undefined, text)
+	for (const text of [
+		"почему текст не в формате?",
+		"у тебя текст не в формате",
+		"сделай текст в формате списка",
+	]) {
+		const track = createPostTurns()
+		track(turn(request))
+		track(turn(original))
+		assert.equal(track(turn(text)), undefined, text)
+	}
+	const track = createPostTurns()
+	track(turn(request))
+	track(turn(original))
+	assert.equal(track(turn("сохрани формат"))?.source?.text, original)
 })
 
 it("bypasses normalization and Markdown down to GramJS without retrying an uncertain send", async () => {

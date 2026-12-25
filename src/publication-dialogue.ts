@@ -9,10 +9,12 @@ import { raceWithAbort } from "./lifecycle.js"
 import {
 	createMaterials,
 	type Material,
+	type MaterialFailure,
 	materialCurrent,
 	refersToChannelReply,
 } from "./publication-material.js"
 import { publicationFor, publisherPeer } from "./publications.js"
+import { formatTelegramText } from "./telegram-format.js"
 
 const ttl = 4 * 60_000
 type Topic = { accountId: string; chatId: string; threadId?: number }
@@ -184,6 +186,23 @@ function parse(text: string, channels: Publication[], material?: Material) {
 	}
 }
 
+function materialFailure(reason: MaterialFailure) {
+	switch (reason) {
+		case "too-long":
+			return "не публиковала: текст черновика длиннее 4096 символов — в одно сообщение не поместится, сократи его"
+		case "entities":
+			return "не публиковала: в черновике больше 100 объектов форматирования, телеграм такой пост не примет — упрости разметку"
+		case "deleted":
+			return "не публиковала: исходное сообщение с черновиком удалено или недоступно"
+		case "changed":
+			return "не публиковала, исходный текст изменился — скинь актуальный вариант"
+		case "markup":
+			return "не публиковала: разметку исходного сообщения не удалось перенести"
+		default:
+			return "не публиковала: не удалось проверить исходное сообщение с черновиком"
+	}
+}
+
 async function compose(
 	runtime: Pick<PluginRuntime, "llm">,
 	draft: Draft,
@@ -207,6 +226,7 @@ async function compose(
 				draft.selfie
 					? "К публикации будет приложена твоя текущая аватарка. Это виртуальное селфи, не снимок с камеры. Не описывай внешность по догадке."
 					: "",
+				"Пиши обычным текстом без Markdown-разметки: без **, __, #, таблиц, списков и ссылок.",
 				'Верни только JSON {"text":"готовый текст"} до 750 символов или {"text":null}, если выполнить задание нельзя.',
 			]
 				.filter(Boolean)
@@ -357,6 +377,11 @@ export function createPublicationDialogue(now = Date.now) {
 				return { kind: "cancel", text: "текст уже поменялся, скинь актуальный вариант" }
 			if (material === "missing")
 				return { kind: "cancel", text: "на какой текст? ответь на него, и я возьму его целиком" }
+			if (material === "nodraft")
+				return {
+					kind: "cancel",
+					text: "в том сообщении не было текста поста, только вступление или вопрос — сначала нужен готовый черновик",
+				}
 			const parsed = parse(p.text, options, material)
 			if (!parsed || !options.length) return
 			for (const [k, v] of pending)
@@ -430,8 +455,21 @@ export function createPublicationDialogue(now = Date.now) {
 					let text = await compose(runtime, task, target, p.signal, usage)
 					if (!text && task.intro && !task.literal && !p.signal.aborted)
 						text = "я юки, кошкодевочка. буду писать про монтаж и иногда шутить"
-					if (!text || text.length > (task.selfie ? 1024 : 3900) || /^\s*\/|\0/u.test(text))
+					if (!text || /^\s*\/|\0/u.test(text))
 						return "не получилось подготовить пост, ничего не отправляла"
+					const generated = !task.material && !task.literal
+					let formattingEntities: Api.TypeMessageEntity[]
+					if (generated) {
+						const formatted = formatTelegramText(text)
+						text = formatted.text
+						formattingEntities = formatted.entities
+					} else formattingEntities = []
+					if (!text.trim()) return "не получилось подготовить пост, ничего не отправляла"
+					const limit = task.selfie ? 1024 : 4096
+					if (text.length > limit)
+						return task.selfie
+							? `не публиковала: текст поста не помещается в подпись к фото (${text.length} из 1024 символов)`
+							: `не публиковала: текст поста длиннее 4096 символов (${text.length}) — в одно сообщение не поместится, сократи его`
 					if (!valid()) return "не публиковала, запрос уже неактуален"
 					let photo: CustomFile | undefined
 					if (task.selfie) {
@@ -440,13 +478,10 @@ export function createPublicationDialogue(now = Date.now) {
 					}
 					stage = "access"
 					const peer = await publisherPeer(client, p.accountId, target)
-					let formattingEntities: Api.TypeMessageEntity[] | undefined
 					if (task.material) {
-						formattingEntities = await materialCurrent(client, p.accountId, task.material).catch(
-							() => undefined,
-						)
-						if (!formattingEntities)
-							return "не публиковала, исходный текст изменился или недоступен"
+						const checked = await materialCurrent(client, p.accountId, task.material)
+						if (!checked.ok) return materialFailure(checked.reason)
+						formattingEntities = checked.entities
 						materials.forget({ ...p, senderId: task.author })
 					}
 					if (!valid() || client.connected === false) return "не публиковала, запрос уже неактуален"

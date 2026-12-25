@@ -22,6 +22,7 @@ import { localReplyId } from "./inbound-turns.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
 import { refersToChannelReply } from "./publication-material.js"
 import { publicationFor, publisherPeer } from "./publications.js"
+import { formatTelegramText } from "./telegram-format.js"
 
 const channel = "telegram-userbot"
 export type GroupSource = {
@@ -221,6 +222,36 @@ export function wantsAvatar(text: string) {
 		)
 	)
 }
+/** Model wording that claims a Telegram write succeeded, even when no receipt exists. */
+export function claimsOperationSuccess(text: string) {
+	const s = text.trim()
+	if (!s) return false
+	if (
+		/(?:^|[\s,.;:!?—–-])не\s+\p{L}*(?:получ|выш|удал|опублик|отправ|вылож|запост|подтверд|готов|сдела|дош|ушл)/iu.test(
+			s,
+		) ||
+		/нет\s+(?:подтверждения|доставки|публикации)|без\s+подтверждения|(?:подтвержден\p{L}*|доставк\p{L}*|публикац\p{L}*)\s+нет/iu.test(
+			s,
+		)
+	)
+		return false
+	return (
+		/(?:^|[^\p{L}])(?:готово|сделано|выполнено|сделала|поставила|опубликовал[аи]?|опубликован[оа]?|запостил[аи]?|запощено|выложил[аи]?|выложен[оа]?|отправил[аи]?|отправлен[оа]?|передал[аи]?|передано|написал[аи]?|написано|поменял[аи]?|изменил[аи]?|обновил[аи]?|обновлено|исправил[аи]?|заменил[аи]?|прикрепил[аи]?|удалил[аи]?|убрал[аи]?|запланировал[аи]?|сменил[аи]?|загружено|вышло|вышел|вышла|появил(?:ся|ось|ась))(?=$|[^\p{L}])/iu.test(
+			s,
+		) ||
+		/(?:пост|публикаци[яю]|запись|сообщени[ея]|текст|фото|аватарк\p{L}*|напоминани\p{L}*|стори[яю]|реплай|коммент\p{L}*)\s+(?:уже\s+|благополучно\s+|успешно\s+)?(?:в|на)\s+(?:канале|тгк|щитпосте|шитпосте|@[a-z][a-z0-9_]{2,})/iu.test(
+			s,
+		) ||
+		/(?:в|на)\s+(?:канале|тгк|щитпосте|шитпосте|@[a-z][a-z0-9_]{2,})(?:\s+уже)?\s+(?:вс[её]|есть|лежит|висит|опубликован\p{L}*|выложен\p{L}*|появил\p{L}*)/iu.test(
+			s,
+		) ||
+		/(?:пост|публикация|запись|сообщение)\s+(?:уже\s+)?(?:опубликован\p{L}*|выложен\p{L}*|отправлен\p{L}*|в\s+канале|вышл\p{L}*|вышел)/iu.test(
+			s,
+		) ||
+		/в канале всё есть|в канале все есть|вс[её] вышло|опубликовано в/iu.test(s)
+	)
+}
+
 export function requestedOperation(text: string) {
 	return (
 		!reported.test(text) &&
@@ -276,13 +307,25 @@ function safeText(value: unknown, max = 3900) {
 	if (
 		typeof value !== "string" ||
 		!value.trim() ||
-		value.length > max ||
 		/[\0\u202a-\u202e]|(?:^|\n)\s*\/\w|(?:sessionString|apiHash|api[_-]?key)\s*[:=]|(?:^|\s)(?:\/var\/|\/home\/|[a-z]:\\)/iu.test(
 			value,
 		)
 	)
 		refuse("Нужен корректный текст без команд или секретов")
-	return value.trim()
+	const trimmed = value.trim()
+	if (trimmed.length > max) refuse("Текст слишком длинный для телеграма")
+	return trimmed
+}
+function formatBody(value: string, kind: "text" | "caption") {
+	const limit = kind === "caption" ? 1024 : 4096
+	const formatted = formatTelegramText(value)
+	if (formatted.text.length > limit)
+		refuse(
+			kind === "caption"
+				? `Подпись к медиа не может быть длиннее 1024 символов (сейчас ${formatted.text.length})`
+				: `Текст для отправки не может быть длиннее 4096 символов (сейчас ${formatted.text.length})`,
+		)
+	return formatted
 }
 export function createGroupOperation(p: GroupSource) {
 	let closed = false,
@@ -542,7 +585,8 @@ export function createGroupOperation(p: GroupSource) {
 			if (protectPhoto.test(p.text) && (args.removeMedia || args.photo !== undefined))
 				refuse("Сохрани исходное вложение и передай только правку текста")
 			const value = args.text ?? args.caption
-			const text = value === undefined ? undefined : safeText(value, 4096)
+			const rawText = value === undefined ? undefined : safeText(value, 20000)
+			const formatted = rawText === undefined ? undefined : formatBody(rawText, "text")
 			let photo: Api.TypeMessageMedia | Buffer | undefined
 			if (args.photo === "selfie" || args.photo === "avatar") photo = await selfPortrait(client)
 			else if (args.photo === "attachment" || args.photo === "reply") {
@@ -556,14 +600,15 @@ export function createGroupOperation(p: GroupSource) {
 				}
 			} else if (args.photo !== undefined)
 				refuse('Выбери photo="selfie" для своей аватарки или photo="attachment" для вложения')
-			if (text === undefined && !args.removeLinks && !args.removeMedia && !photo)
+			if (formatted === undefined && !args.removeLinks && !args.removeMedia && !photo)
 				refuse(
 					"Выбери изменения поста. Для ссылки и селфи передай removeLinks=true и photo=selfie.",
 				)
 			await editChannelPost({
 				...target,
 				expected: snapshot,
-				text,
+				text: formatted?.text,
+				entities: formatted?.entities,
 				removeLinks: args.removeLinks === true,
 				removeMedia: args.removeMedia === true,
 				photo,
@@ -691,12 +736,29 @@ export function createGroupOperation(p: GroupSource) {
 					(channelReply && postRef ? postRef.publication.id : personal ? "sender" : "here"),
 			),
 		)
-		const body =
-			file || portrait
-				? args.caption || args.text
-					? safeText(args.caption ?? args.text, 1000)
-					: ""
-				: safeText(args.text)
+		const literalMode =
+			action === "publish" &&
+			!!literalPost &&
+			(args.chatId === undefined || String(args.chatId) === String(literalPost.chatId))
+		let body: { text: string; entities: Api.TypeMessageEntity[] } = { text: "", entities: [] }
+		if (file || portrait) {
+			const raw = args.caption || args.text
+			if (raw !== undefined && raw !== "") {
+				const value = safeText(raw, 20000)
+				if (literalMode && value === literalPost!.text) {
+					if (value.length > 1024)
+						refuse(`Подпись к медиа не может быть длиннее 1024 символов (сейчас ${value.length})`)
+					body = { text: value, entities: [] }
+				} else body = formatBody(value, "caption")
+			}
+		} else {
+			const value = safeText(args.text, 20000)
+			if (literalMode && value === literalPost!.text) {
+				if (value.length > 4096)
+					refuse(`Текст для отправки не может быть длиннее 4096 символов (сейчас ${value.length})`)
+				body = { text: value, entities: [] }
+			} else body = formatBody(value, "text")
+		}
 		if (
 			file &&
 			(!files.length ||
@@ -823,15 +885,22 @@ export function createGroupOperation(p: GroupSource) {
 			? await client.sendFile(peer, {
 					...opts,
 					file: new CustomFile("yuki.jpg", selfie.length, "", selfie),
-					caption: body,
+					caption: body.text,
+					formattingEntities: body.entities,
 				})
 			: file
 				? await client.sendFile(peer, {
 						...opts,
 						file: files.length === 1 ? files[0].media! : files.map((m) => m.media!),
-						caption: body,
+						caption: body.text,
+						formattingEntities: body.entities,
 					})
-				: await client.sendMessage(peer, { ...opts, message: body, linkPreview: false })
+				: await client.sendMessage(peer, {
+						...opts,
+						message: body.text,
+						formattingEntities: body.entities,
+						linkPreview: false,
+					})
 		const sent = Array.isArray(result) ? result : [result]
 		if (
 			sent.length !== (file ? files.length : 1) ||

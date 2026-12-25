@@ -67,6 +67,7 @@ import {
 } from "./catchup.js"
 import { loadCatchUpState, resolveCatchUpStorePath, saveCatchUpState } from "./catchup-store.js"
 import { channelPostRef, createPostReferences } from "./channel-context.js"
+import { buildEditedMessage } from "./channel-edit.js"
 import { readPostReplies } from "./channel-replies.js"
 import { characterHint, normalizeCharacter, noteOwnOpinion } from "./character.js"
 import {
@@ -181,6 +182,7 @@ import {
 } from "./group-commands.js"
 import {
 	authorizedOperator,
+	claimsOperationSuccess,
 	createGroupOperation,
 	operationAction,
 	operationHelp,
@@ -309,7 +311,7 @@ import { readPersonalChannel } from "./personal-channel.js"
 import { describePostImages, writePostComment } from "./post-comment-model.js"
 import { openPostCommentStore } from "./post-comment-store.js"
 import { createPostComments, postOrigin, postSource, verifyPostLink } from "./post-comments.js"
-import { createPostTurns, postParts, postPrompt } from "./post-format.js"
+import { createPostTurns, postParts, postPrompt, splitPostSource } from "./post-format.js"
 import { requestProfileReview } from "./profile-handoff.js"
 import { createProfileModerator, profilePolicy } from "./profile-moderation.js"
 import { createProfileReports, inspectReportedComment } from "./profile-report.js"
@@ -605,12 +607,15 @@ type ReplyContext = {
 	out: boolean
 }
 
-type SendResult = {
+export type SendResult = {
 	channel: typeof CHANNEL_ID
 	messageId: string
 	chatId: string
 	timestamp: number
 }
+export type MediaDeliveryPart =
+	| { kind: "media"; result: SendResult; text: string }
+	| { kind: "text"; result: SendResult; text: string }
 
 const channelSecrets = createSimpleChannelSecretContract({
 	channelKey: CHANNEL_ID,
@@ -1460,6 +1465,77 @@ async function sendTelegramText(ctx: {
 	})
 }
 
+export async function sendMediaParts(
+	client: TelegramClient,
+	config: PluginConfig,
+	input: {
+		chatId: string
+		peer: Api.TypeInputPeer | string
+		media: { buffer: Buffer; fileName?: string }
+		captionPlan: { caption?: string; overflow?: string }
+		comment?: number
+		replyToMessageId?: number
+		threadId?: number
+		silent?: boolean
+		forceDocument?: boolean
+		audioAsVoice?: boolean
+		applyDelay?: boolean
+		signal?: AbortSignal
+		onPart?: (part: MediaDeliveryPart) => void
+	},
+): Promise<SendResult> {
+	const result = (message: Api.Message): SendResult => ({
+		channel: CHANNEL_ID,
+		messageId: String(message.id),
+		chatId: input.chatId,
+		timestamp: Date.now(),
+	})
+	throwIfAborted(input.signal)
+	let sent: Api.Message
+	try {
+		sent = await sendMediaReply(client, config, input.chatId, input.media.buffer, {
+			signal: input.signal,
+			caption: input.captionPlan.caption,
+			fileName: input.media.fileName,
+			replyToMessageId: input.replyToMessageId,
+			peer: input.peer,
+			threadId: input.threadId,
+			silent: input.silent,
+			forceDocument: input.forceDocument,
+			audioAsVoice: input.audioAsVoice,
+			applyDelay: input.applyDelay,
+		})
+	} catch (error) {
+		throw mapTelegramSendError(error)
+	}
+	const mediaResult = result(sent)
+	input.onPart?.({
+		kind: "media",
+		result: mediaResult,
+		text: input.captionPlan.caption ?? "",
+	})
+	if (input.captionPlan.overflow) {
+		for (const chunk of formatChatParts(input.captionPlan.overflow, { splitParts: false })) {
+			try {
+				const message = await sendTextReply(client, config, input.chatId, chunk.text, {
+					formattingEntities: chunk.entities,
+					pluginFormatted: true,
+					signal: input.signal,
+					peer: input.peer,
+					replyToMessageId: input.comment,
+					threadId: input.comment ? undefined : input.threadId,
+					silent: input.silent,
+					applyDelay: false,
+				})
+				input.onPart?.({ kind: "text", result: result(message), text: chunk.text })
+			} catch (error) {
+				throw mapTelegramSendError(error)
+			}
+		}
+	}
+	return mediaResult
+}
+
 async function sendTelegramMedia(ctx: {
 	cfg: OpenClawConfig
 	accountId?: string | null
@@ -1482,6 +1558,7 @@ async function sendTelegramMedia(ctx: {
 		workspaceDir?: string
 		blockedHostnames?: readonly string[]
 	}
+	onPart?: (part: MediaDeliveryPart) => void
 }): Promise<SendResult> {
 	const target = parseTelegramTarget(ctx.to)
 	if (!target) throw new Error("[telegram-userbot] Invalid Telegram target")
@@ -1509,49 +1586,21 @@ async function sendTelegramMedia(ctx: {
 		run: async (client, _account, config) => {
 			throwIfAborted(ctx.signal)
 			const peer = await resolveInputPeer(client, account.accountId, target.chatId)
-			let sent: Api.Message
-			try {
-				sent = await sendMediaReply(client, config, target.chatId, media.buffer, {
-					signal: ctx.signal,
-					caption: captionPlan.caption,
-					fileName: media.fileName,
-					replyToMessageId: comment ?? parseNumericId(ctx.replyToId),
-					peer,
-					threadId: comment ? undefined : ctx.threadId,
-					silent: ctx.silent,
-					forceDocument: ctx.forceDocument,
-					audioAsVoice: ctx.audioAsVoice,
-					applyDelay: ctx.applyDelay,
-				})
-			} catch (error) {
-				throw mapTelegramSendError(error)
-			}
-
-			if (captionPlan.overflow) {
-				for (const chunk of formatChatParts(captionPlan.overflow, { splitParts: false })) {
-					try {
-						await sendTextReply(client, config, target.chatId, chunk.text, {
-							formattingEntities: chunk.entities,
-							pluginFormatted: true,
-							signal: ctx.signal,
-							peer,
-							replyToMessageId: comment,
-							threadId: comment ? undefined : ctx.threadId,
-							silent: ctx.silent,
-							applyDelay: false,
-						})
-					} catch (error) {
-						throw mapTelegramSendError(error)
-					}
-				}
-			}
-
-			return {
-				channel: CHANNEL_ID,
-				messageId: String(sent.id),
+			return await sendMediaParts(client, config, {
 				chatId: target.chatId,
-				timestamp: Date.now(),
-			}
+				peer,
+				media,
+				captionPlan,
+				comment,
+				replyToMessageId: comment ?? parseNumericId(ctx.replyToId),
+				threadId: comment ? undefined : ctx.threadId,
+				silent: ctx.silent,
+				forceDocument: ctx.forceDocument,
+				audioAsVoice: ctx.audioAsVoice,
+				applyDelay: ctx.applyDelay,
+				signal: ctx.signal,
+				onPart: ctx.onPart,
+			})
 		},
 	})
 }
@@ -2642,7 +2691,15 @@ async function handleEditAction(
 			const [message] = await client.getMessages(peer, { ids: [messageId] })
 			if (!message) throw new Error("[telegram-userbot] That message was not found")
 			if (!message.out) throw new Error("[telegram-userbot] Only your own messages can be edited")
-			await client.invoke(new Api.messages.EditMessage({ peer, id: messageId, message: text }))
+			const payload = buildEditedMessage(message, text)
+			await client.invoke(
+				new Api.messages.EditMessage({
+					peer,
+					id: messageId,
+					message: payload.text,
+					entities: payload.entities,
+				}),
+			)
 		},
 	})
 
@@ -7935,38 +7992,43 @@ export const createGatewayAdapter = (
 									}
 									return deliver({ text: result })
 								}
-							: factual
-								? async ({ deliver }) => deliver({ text: factual })
-								: async (params) =>
-										dispatch({
-											...params,
-											deliver: async (payload) => {
-												const raw = payload.text?.trim()
-												const before = deliveredText.length
-												dispatchWrite = false
-												partSkipped = false
-												try {
-													await params.deliver(payload)
-												} finally {
-													if (raw && !isSilenceReply(raw) && route.agentId === "userbot") {
-														const sent = !invalidMedia && deliveredText.length > before
-														const miss = sent
-															? partSkipped
-																? "partial"
-																: undefined
-															: dispatchWrite
-																? "unconfirmed"
-																: "cancelled"
+							: post?.split
+								? async ({ deliver }) => deliver({ text: post.split!.text })
+								: factual
+									? async ({ deliver }) => deliver({ text: factual })
+									: async (params) =>
+											dispatch({
+												...params,
+												deliver: async (payload) => {
+													const raw = payload.text?.trim()
+													const before = deliveredText.length
+													const mediaBefore = deliveredMedia
+													dispatchWrite = false
+													partSkipped = false
+													try {
+														await params.deliver(payload)
+													} finally {
+														if (raw && !isSilenceReply(raw) && route.agentId === "userbot") {
+															const sent =
+																!invalidMedia &&
+																(deliveredText.length > before || (deliveredMedia && !mediaBefore))
+															const miss = sent
+																? partSkipped
+																	? "partial"
+																	: undefined
+																: dispatchWrite
+																	? "unconfirmed"
+																	: "cancelled"
 
-														state.deliveryEvidence.remember({ chatId, threadId }, raw, miss)
-														if (miss) {
-															cancelled = true
-															state.metrics?.skipped(miss)
+															state.deliveryEvidence.remember({ chatId, threadId }, raw, miss)
+															if (miss) {
+																cancelled = true
+																state.metrics?.skipped(miss)
+															}
 														}
 													}
-												}
-											},
-										})
+												},
+											})
 					actionStarted = true
 					const banKey = `${chatId}:${senderId}`
 					const bindBan = local && moderation && !isAcceptance(text) && !accepted
@@ -8124,9 +8186,7 @@ export const createGatewayAdapter = (
 												(groupOperation.postRef || requestedOperation(text)) &&
 												outgoing &&
 												!groupOperation.receipt &&
-												/^(?:все |всё |уже |да[,. ]+|ок[,. ]+)?(?:готово|поставила|опубликовала|отправила|написала (?:ему|ей|в )|поменяла|запланировала|обновила|исправила|заменила|прикрепила|убрала ссылку|удалила ссылку|отредактировала|сменила|запостила|выложила|передала)(?:\s|$|[.,!])/iu.test(
-													outgoing,
-												)
+												claimsOperationSuccess(outgoing)
 											)
 												outgoing = groupOperation.started
 													? "телеграм не подтвердил действие, повторять не буду"
@@ -8163,7 +8223,8 @@ export const createGatewayAdapter = (
 												for (const [index, mediaUrl] of mediaUrls.entries()) {
 													dispatchWrite = true
 													if (withdrawn() || outdated()) break
-													const mediaSent = await sendTelegramMedia({
+													partSkipped = true
+													await sendTelegramMedia({
 														cfg: ctx.cfg,
 														accountId,
 														to: target,
@@ -8177,13 +8238,21 @@ export const createGatewayAdapter = (
 														applyDelay: index === 0 && !(outgoing && pacer),
 														signal: combinedSignal,
 														mediaLocalRoots: mediaRoots,
+														// Record each delivered part as soon as Telegram confirms it;
+														// a later failed caption chunk or media item must not erase
+														// what was already sent or trigger a blind retry.
+														onPart: (part) => {
+															if (part.kind === "media") {
+																deliveredMedia = true
+																pacer?.delivered()
+															}
+															if (index === 0 && part.text) {
+																deliveredText.push(part.text)
+																confirmedText(part.result, part.text, deliverThreadId)
+															}
+														},
 													})
-													deliveredMedia = true
-													pacer?.delivered()
-													if (index === 0 && outgoing) {
-														deliveredText.push(outgoing)
-														confirmedText(mediaSent, outgoing, deliverThreadId)
-													}
+													partSkipped = index + 1 < mediaUrls.length
 												}
 												return
 											}
@@ -8207,8 +8276,11 @@ export const createGatewayAdapter = (
 												)
 													return
 												const oneGreeting = checkIn && messages.length > 1
-												const formatted =
-													post && !post.waiting ? postParts(post, outgoing) : undefined
+												const formatted = post?.split
+													? splitPostSource(post.split)
+													: post && !post.waiting
+														? postParts(post, outgoing)
+														: undefined
 												const prepared =
 													!formatted && pacer && !oneGreeting
 														? (() => {

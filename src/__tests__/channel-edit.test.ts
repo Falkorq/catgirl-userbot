@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { it } from "node:test"
 import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
-import { editChannelPost, readChannelPost } from "../channel-edit.js"
+import { buildEditedMessage, editChannelPost, readChannelPost } from "../channel-edit.js"
 
 const pub = { id: "-10041235", handle: "test_edits", style: "main" as const, automatic: true }
 const jpeg = Buffer.from([255, 216, 255, 1, 1, 1, 1, 1, 1, 1, 255, 217])
@@ -213,6 +213,94 @@ it("does not send a second edit when the response is lost or read-back differs",
 		assert.equal(f.stats().claims, 1)
 		assert.equal(f.writes.length, 1)
 	}
+})
+
+it("preserves surviving custom emoji, links and bold when editing text with a typo fix or new Markdown", async () => {
+	const text = "😺 Привет мир"
+	const entities = () => [
+		new Api.MessageEntityCustomEmoji({ offset: 0, length: 2, documentId: bigInt(42) }),
+		new Api.MessageEntityBold({ offset: 3, length: 6 }),
+		new Api.MessageEntityTextUrl({ offset: 10, length: 3, url: "https://hidden.example" }),
+		new Api.MessageEntityItalic({ offset: 10, length: 3 }),
+	]
+	for (const replacement of ["😺 Привет мир!", "😺 **Привет** мир!"]) {
+		const f = fixture(post({ message: text, entities: entities() }))
+		const out = await editChannelPost({ ...f.edit, text: replacement })
+		assert.equal(out.message, "😺 Привет мир!")
+		assert.deepEqual(
+			out.entities?.map((e) => [
+				e.className,
+				e.offset,
+				e.length,
+				out.message.slice(e.offset, e.offset + e.length),
+			]),
+			[
+				["MessageEntityCustomEmoji", 0, 2, "😺"],
+				["MessageEntityBold", 3, 6, "Привет"],
+				["MessageEntityTextUrl", 10, 3, "мир"],
+				["MessageEntityItalic", 10, 3, "мир"],
+			],
+		)
+		const emoji = out.entities?.[0]
+		assert.ok(emoji instanceof Api.MessageEntityCustomEmoji)
+		assert.equal(String(emoji.documentId), "42")
+		const link = out.entities?.[2]
+		assert.ok(link instanceof Api.MessageEntityTextUrl)
+		assert.equal(link.url, "https://hidden.example")
+		assert.equal(f.stats().claims, 1)
+	}
+})
+
+it("rejects overlong captions and text before uploading or claiming the edit", async () => {
+	const media = () => new Api.MessageMediaPhoto({ photo: sourcePhoto })
+	const photoFixture = fixture(post({ media: media() }))
+	await assert.rejects(editChannelPost({ ...photoFixture.edit, text: "а".repeat(1025) }), /1024/u)
+	assert.deepEqual(photoFixture.stats(), { reads: 1, claims: 0, stages: 0, writes: 0 })
+	const textFixture = fixture(post())
+	await assert.rejects(editChannelPost({ ...textFixture.edit, text: "а".repeat(4097) }), /4096/u)
+	assert.deepEqual(textFixture.stats(), { reads: 1, claims: 0, stages: 0, writes: 0 })
+	const bare = fixture(post({ media: media() }))
+	const out = await editChannelPost({ ...bare.edit, removeMedia: true, text: "а".repeat(2000) })
+	assert.equal(out.message.length, 2000)
+	assert.ok(!out.media)
+})
+
+it("formats edited message text, keeps old entities and enforces media versus text limits", () => {
+	const text = "😺 Привет мир"
+	const before = {
+		message: text,
+		entities: [
+			new Api.MessageEntityCustomEmoji({ offset: 0, length: 2, documentId: bigInt(55) }),
+			new Api.MessageEntityBold({ offset: 3, length: 6 }),
+			new Api.MessageEntityTextUrl({ offset: 10, length: 3, url: "https://hidden.example" }),
+		],
+		media: undefined,
+	} as unknown as Api.Message
+	const edited = buildEditedMessage(before, "😺 **Привет** мир!")
+	assert.equal(edited.text, "😺 Привет мир!")
+	assert.deepEqual(
+		edited.entities.map((e) => [e.className, edited.text.slice(e.offset, e.offset + e.length)]),
+		[
+			["MessageEntityCustomEmoji", "😺"],
+			["MessageEntityBold", "Привет"],
+			["MessageEntityTextUrl", "мир"],
+		],
+	)
+	const fresh = buildEditedMessage(
+		{ message: "Старый", entities: [], media: undefined } as unknown as Api.Message,
+		"**Новый** ||секрет||",
+	)
+	assert.equal(fresh.text, "Новый секрет")
+	assert.deepEqual(
+		fresh.entities.map((e) => [e.className, fresh.text.slice(e.offset, e.offset + e.length)]),
+		[
+			["MessageEntityBold", "Новый"],
+			["MessageEntitySpoiler", "секрет"],
+		],
+	)
+	const withPhoto = { ...before, media: new Api.MessageMediaPhoto({ photo: sourcePhoto }) }
+	assert.throws(() => buildEditedMessage(withPhoto, "а".repeat(1025)), /1024/u)
+	assert.throws(() => buildEditedMessage(before, "а".repeat(4097)), /4096/u)
 })
 
 it("refuses grouped posts, wrong peer or channel, missing rights and cancelled requests", async () => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it, type TestContext } from "node:test"
@@ -2600,8 +2601,53 @@ it("never lists a member's notes to the group or imports someone else's commands
 	assert.match(sent.at(-1) ?? "", /в этом чате первой писать не буду/u)
 	await inbound(20, "Юки, не пиши первой в этот чат")
 	assert.match(sent.at(-1) ?? "", /только модераторы/u)
-	await inbound(7, "Юки, пожалуйста, не пиши мне первой в этом группе")
+	await inbound(7, "Юки, пожалуйста, не пиши мне первой в этой группе")
 	assert.match(sent.at(-1) ?? "", /в этом чате первой писать не буду/u)
+})
+
+it("scopes group opt-out and resume phrases to the room for staff and refuses members", async (t) => {
+	const { inbound, sent, workspace } = await start(t, ["7"], true, false, 0, undefined, true)
+	const ledger = join(
+		workspace,
+		".yuki",
+		"initiative",
+		`delivery-${createHash("sha256")
+			.update(JSON.stringify(["social-test"]))
+			.digest("hex")
+			.slice(0, 32)}.json`,
+	)
+	const paused = async () =>
+		(JSON.parse(await readFile(ledger, "utf8")) as { paused: string[] }).paused
+	for (const text of [
+		"Юки, не пиши мне первой в этой группе",
+		"Юки, не пиши мне первой тут",
+		"Юки, не пиши мне первой здесь",
+		"Юки, можешь снова писать мне первой в этой группе",
+		"Юки, можешь снова писать мне первой тут",
+		"Юки, можешь снова писать мне первой здесь",
+	]) {
+		await inbound(20, text)
+		assert.match(sent.at(-1) ?? "", /только модераторы/u, text)
+	}
+	for (const text of [
+		"Юки, не пиши мне первой в этой группе",
+		"Юки, не пиши мне первой тут",
+		"Юки, не пиши мне первой здесь",
+	]) {
+		await inbound(7, text)
+		assert.match(sent.at(-1) ?? "", /в этом чате первой писать не буду/u, text)
+		assert.ok((await paused()).includes(group), text)
+		assert.ok(!(await paused()).some((id) => /^[a-f0-9]{32}$/u.test(id)), text)
+	}
+	for (const text of [
+		"Юки, можешь снова писать мне первой в этой группе",
+		"Юки, можешь снова писать мне первой тут",
+		"Юки, можешь снова писать мне первой здесь",
+	]) {
+		await inbound(7, text)
+		assert.match(sent.at(-1) ?? "", /ладно снова могу писать первой/u, text)
+		assert.ok(!(await paused()).includes(group), text)
+	}
 })
 
 it("keeps shared notes out of a group and blocks the same request's follow-up", async (t) => {

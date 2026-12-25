@@ -212,7 +212,13 @@ import {
 	recentContextId,
 	replySource,
 } from "./inbound-turns.js"
-import { type Autonomy, autonomyAllowed, initiativeCommand, openAutonomy } from "./initiative.js"
+import {
+	type Autonomy,
+	autonomyAllowed,
+	initiativeCommand,
+	initiativeRoomScope,
+	openAutonomy,
+} from "./initiative.js"
 import { decideOpening, verifyInitiativeRuntime } from "./initiative-model.js"
 import { isAbortError, raceWithAbort, throwIfAborted } from "./lifecycle.js"
 import {
@@ -7095,7 +7101,7 @@ export const createGatewayAdapter = (
 							return
 						}
 						if (intent === "pause") {
-							const room = isGroup && /в этом (?:чате|группе)|в этот чат|в эту группу/iu.test(text)
+							const room = isGroup && initiativeRoomScope(text) !== undefined
 							if (!room || priorityRole(config, senderId, commandAuthorized))
 								await state.autonomy?.pause(socialInput, true, room)
 							return
@@ -7114,7 +7120,7 @@ export const createGatewayAdapter = (
 						let ack: string | undefined
 						if (!directed && (control || memoryAction)) return
 						if (directed && control && state.autonomy) {
-							const room = isGroup && /в этом (?:чате|группе)|в этот чат|в эту группу/iu.test(text)
+							const room = isGroup && initiativeRoomScope(text) !== undefined
 							if (!room || role) {
 								await state.autonomy.pause(socialInput, control === "pause", room)
 								ack =

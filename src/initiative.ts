@@ -132,31 +132,42 @@ export function autonomyAllowed(config: PluginConfig, { chatId, senderId }: Scop
 			: chatId === senderId && config.allowFrom.includes(chatId))
 	)
 }
-export function initiativeCommand(text: string): "pause" | "resume" | undefined {
-	const t = text
+export type InitiativeRoomScope = "chat" | "here"
+const initiativePause =
+	/^(?:не пиши(?: (?:мне )?(?:больше )?(?:первой|первая))|не начинай(?: (?:больше )?(?:со мной )?разговор)|(?:хватит|перестань(?:те)?)(?: (?:мне )?)?(?:больше )?писать(?: (?:мне )?)?(?:больше )?(?:первой|первая)|отключи инициативу)$/u
+const initiativeResume =
+	/^(?:можешь (?:снова |опять )?писать (?:мне )?(?:первой|первая)|включи инициативу)$/u
+const initiativePlace =
+	/ (?:в|во) (?:этом|этой) (?:чате|группе)$| (?:в|во) (?:этот|эту) (?:чат|группу)$| (?:здесь|тут)$/u
+function parseInitiativeCommand(
+	text: string,
+): { command: "pause" | "resume"; scope?: InitiativeRoomScope } | undefined {
+	const normalized = text
 		.toLowerCase()
 		.replace(/\s+/gu, " ")
 		.trim()
 		.replace(/^(?:юки|yuki)[ ,!]+/u, "")
 		.replace(/^(?:пожалуйста[ ,]+)/u, "")
 		.replace(/(?:[ ,]+пожалуйста)?[.!?… ]*$/u, "")
-	const place =
-		"(?: (?:в|во) (?:этом|этой) (?:чате|группе)| (?:в|во) (?:этот|эту) (?:чат|группу)| (?:здесь|тут))?"
-	if (
-		new RegExp(
-			`^(?:не пиши(?: (?:мне )?(?:больше )?(?:первой|первая))|не начинай(?: (?:больше )?(?:со мной )?разговор)|(?:хватит|перестань(?:те)?)(?: (?:мне )?)?(?:больше )?писать(?: (?:мне )?)?(?:больше )?(?:первой|первая)|отключи инициативу)${place}$`,
-			"u",
-		).test(t)
-	)
-		return "pause"
-	if (
-		new RegExp(
-			`^(?:можешь (?:снова |опять )?писать (?:мне )?(?:первой|первая)|включи инициативу)${place}$`,
-			"u",
-		).test(t)
-	)
-		return "resume"
-	return
+	const place = initiativePlace.exec(normalized)
+	const scope: InitiativeRoomScope | undefined = place
+		? /(?:^| )(?:здесь|тут)$/u.test(place[0])
+			? "here"
+			: "chat"
+		: undefined
+	const core = place ? normalized.slice(0, place.index).trimEnd() : normalized
+	const command = initiativePause.test(core)
+		? ("pause" as const)
+		: initiativeResume.test(core)
+			? ("resume" as const)
+			: undefined
+	return command ? { command, ...(scope ? { scope } : {}) } : undefined
+}
+export function initiativeCommand(text: string): "pause" | "resume" | undefined {
+	return parseInitiativeCommand(text)?.command
+}
+export function initiativeRoomScope(text: string): InitiativeRoomScope | undefined {
+	return parseInitiativeCommand(text)?.scope
 }
 function validateLedger(data: Ledger): Ledger {
 	if (

@@ -14,7 +14,12 @@ import {
 import { resolveConfig } from "../config.js"
 import { openContinuity } from "../continuity.js"
 import { openConversationMetrics } from "../conversation-metrics.js"
-import { autonomyAllowed, initiativeCommand, openAutonomy } from "../initiative.js"
+import {
+	autonomyAllowed,
+	initiativeCommand,
+	initiativeRoomScope,
+	openAutonomy,
+} from "../initiative.js"
 import { decideOpening, type Opening, parseChoice } from "../initiative-model.js"
 import { openSocialMemory, type SocialContact } from "../social-memory.js"
 import { selectNewsTopic } from "../yuki-news.js"
@@ -274,6 +279,36 @@ it("links a group plan only to its own author and thread and respects opt-outs",
 	for (const text of ["не пиши", "пиши первой"])
 		assert.equal(initiativeCommand(text), undefined, text)
 	assert.equal(initiativeCommand("можешь снова писать первой, пожалуйста"), "resume")
+	for (const [text, command, scope] of [
+		["не пиши мне первой в этом чате", "pause", "chat"],
+		["не пиши мне первой в этой группе", "pause", "chat"],
+		["не пиши мне первой в этот чат", "pause", "chat"],
+		["не пиши мне первой в эту группу", "pause", "chat"],
+		["не пиши мне первой тут", "pause", "here"],
+		["не пиши мне первой здесь", "pause", "here"],
+		["Юки, пожалуйста, не пиши мне первой в этой группе", "pause", "chat"],
+		["можешь снова писать мне первой в этом чате", "resume", "chat"],
+		["можешь снова писать мне первой в этой группе", "resume", "chat"],
+		["можешь снова писать мне первой тут", "resume", "here"],
+		["можешь снова писать мне первой здесь", "resume", "here"],
+		["включи инициативу здесь", "resume", "here"],
+		["отключи инициативу тут", "pause", "here"],
+	] as const) {
+		assert.equal(initiativeCommand(text), command, text)
+		assert.equal(initiativeRoomScope(text), scope, text)
+	}
+	for (const text of [
+		"не пиши мне первой",
+		"можешь снова писать мне первой",
+		"он сказал не пиши первой тут",
+		"не пиши",
+	]) {
+		assert.equal(initiativeRoomScope(text), undefined, text)
+	}
+	assert.equal(initiativeCommand("не пиши мне первой"), "pause")
+	assert.equal(initiativeCommand("можешь снова писать мне первой"), "resume")
+	assert.equal(initiativeCommand("он сказал не пиши первой тут"), undefined)
+	assert.equal(initiativeCommand("не пиши"), undefined)
 })
 
 it("follows up plan notes only within 48 hours instead of 7 days", async (t) => {

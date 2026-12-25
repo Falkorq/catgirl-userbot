@@ -348,6 +348,75 @@ it("never sends raw markdown or spoiler text in the plain fallback for text and 
 	}
 })
 
+it("retries the plugin entity-carrying path with safe plain text on parse errors", async () => {
+	const chunk = formatChatParts("**жирный** [сайт](https://example.org/a-b-c) ||секрет||", {
+		splitParts: false,
+	})[0]!
+	assert.ok(chunk.entities.length > 0)
+	const attempts: Array<{
+		message?: string
+		caption?: string
+		formattingEntities?: Api.TypeMessageEntity[]
+		parseMode?: string | false
+	}> = []
+	const client = {
+		sendMessage: async (_: string, options: Record<string, unknown>) => {
+			attempts.push(options)
+			if (attempts.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 88 }
+		},
+		sendFile: async (_: string, options: Record<string, unknown>) => {
+			attempts.push(options)
+			if (attempts.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 89 }
+		},
+	} as unknown as TelegramClient
+	await sendTextReply(client, resolveConfig({}), "7", chunk.text, {
+		applyDelay: false,
+		formattingEntities: chunk.entities,
+		pluginFormatted: true,
+	})
+	assert.equal(attempts.length, 2)
+	assert.equal(attempts[0]!.message, "жирный сайт секрет")
+	assert.deepEqual(attempts[0]!.formattingEntities, chunk.entities)
+	const fallback = attempts[1]!.message ?? ""
+	assert.equal(fallback.includes("**"), false)
+	assert.equal(fallback.includes("||"), false)
+	assert.equal(fallback.includes("секрет"), false)
+	assert.equal(fallback.includes("[спойлер скрыт]"), true)
+	assert.match(fallback, /жирный/u)
+	assert.match(fallback, /сайт \(https:\/\/example\.org\/a-b-c\)/u)
+	assert.equal(attempts[1]!.parseMode, false)
+	assert.equal(attempts[1]!.formattingEntities, undefined)
+
+	const captionChunk = formatChatParts("**подпись** ||секрет|| [сайт](https://example.org/a-b-c)", {
+		splitParts: false,
+	})[0]!
+	const captionAttempts: Array<Record<string, unknown>> = []
+	const captionClient = {
+		sendFile: async (_: string, options: Record<string, unknown>) => {
+			captionAttempts.push(options)
+			if (captionAttempts.length === 1) throw Error("ENTITY_BOUNDS_INVALID")
+			return { id: 90 }
+		},
+	} as unknown as TelegramClient
+	await sendMediaReply(captionClient, resolveConfig({}), "7", Buffer.alloc(1), {
+		applyDelay: false,
+		caption: captionChunk.text,
+		formattingEntities: captionChunk.entities,
+		pluginFormatted: true,
+	})
+	assert.equal(captionAttempts.length, 2)
+	const captionFallback = String(captionAttempts[1]!.caption ?? "")
+	assert.equal(captionFallback.includes("**"), false)
+	assert.equal(captionFallback.includes("||"), false)
+	assert.equal(captionFallback.includes("секрет"), false)
+	assert.equal(captionFallback.includes("[спойлер скрыт]"), true)
+	assert.match(captionFallback, /подпись/u)
+	assert.match(captionFallback, /https:\/\/example\.org\/a-b-c/u)
+	assert.equal(captionAttempts[1]!.parseMode, false)
+})
+
 function slicesOfEntity<T extends Api.TypeMessageEntity>(
 	part: { text: string; entities: Api.TypeMessageEntity[] },
 	type: abstract new (...args: any[]) => T,

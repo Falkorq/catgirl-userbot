@@ -19,7 +19,7 @@ describe("formatTelegramText inline styles", () => {
 			{ input: "*italic*", text: "italic", entity: Api.MessageEntityItalic },
 			{ input: "_italic_", text: "italic", entity: Api.MessageEntityItalic },
 			{ input: "**bold**", text: "bold", entity: Api.MessageEntityBold },
-			{ input: "__underline__", text: "underline", entity: Api.MessageEntityUnderline },
+			{ input: "__under line__", text: "under line", entity: Api.MessageEntityUnderline },
 			{ input: "~~strike~~", text: "strike", entity: Api.MessageEntityStrike },
 			{ input: "||spoiler||", text: "spoiler", entity: Api.MessageEntitySpoiler },
 		]
@@ -37,19 +37,18 @@ describe("formatTelegramText inline styles", () => {
 		const result = formatTelegramText(
 			"🐾 *кот* _лапа_ **важно** __подчёркнуто__ ~~удалить~~ ||тайна||",
 		)
-		assert.equal(result.text, "🐾 кот лапа важно подчёркнуто удалить тайна")
+		assert.equal(result.text, "🐾 кот лапа важно __подчёркнуто__ удалить тайна")
 		const types = result.entities.map((entity) => (entity as { className: string }).className)
 		assert.deepEqual(types, [
 			"MessageEntityItalic",
 			"MessageEntityItalic",
 			"MessageEntityBold",
-			"MessageEntityUnderline",
 			"MessageEntityStrike",
 			"MessageEntitySpoiler",
 		])
 		assert.deepEqual(
 			result.entities.map((entity) => sliceEntity(result.text, entity)),
-			["кот", "лапа", "важно", "подчёркнуто", "удалить", "тайна"],
+			["кот", "лапа", "важно", "удалить", "тайна"],
 		)
 		for (let index = 1; index < result.entities.length; index++) {
 			const previous = result.entities[index - 1]
@@ -251,6 +250,16 @@ describe("formatTelegramText technical text and nested emphasis", () => {
 			"__pycache__",
 			"__init__.py",
 			"__init__",
+			"__post_init__",
+			"__contains__",
+			"__getstate__",
+			"__reduce__",
+			"__delitem__",
+			"__match_args__",
+			"__deepcopy__",
+			"__dict__",
+			"__underline__",
+			"__подчёркнуто__",
 			'if __name__ == "__main__":',
 			"x __tests__ y",
 			"**Жирный**текст",
@@ -260,6 +269,19 @@ describe("formatTelegramText technical text and nested emphasis", () => {
 			assert.equal(result.text, sample, sample)
 			assert.deepEqual(result.entities, [], sample)
 		}
+	})
+
+	it("only underlines __phrase__ with whitespace, not single-word identifiers", () => {
+		for (const sample of ["__underline__", "__word__", "__post_init__", "__foo_bar__"]) {
+			const result = formatTelegramText(sample)
+			assert.equal(result.text, sample, sample)
+			assert.deepEqual(result.entities, [], sample)
+		}
+		const phrase = formatTelegramText("__подчёркнутый текст__")
+		assert.equal(phrase.text, "подчёркнутый текст")
+		assert.equal(phrase.entities.length, 1)
+		assert.ok(phrase.entities[0] instanceof Api.MessageEntityUnderline)
+		assert.equal(sliceEntity(phrase.text, phrase.entities[0]), "подчёркнутый текст")
 	})
 
 	it("handles bold-italic, nested emphasis and styled links/code without stray markers", () => {
@@ -359,6 +381,42 @@ describe("formatTelegramText technical text and nested emphasis", () => {
 					)
 					.map((entity) => entity.url)
 				assert.deepEqual(urls, sample.urls, sample.input)
+			}
+		}
+	})
+	it("supports nested spans directly adjacent to the outer marker and same-marker nesting", () => {
+		const types = {
+			Bold: Api.MessageEntityBold,
+			Italic: Api.MessageEntityItalic,
+			Underline: Api.MessageEntityUnderline,
+			Strike: Api.MessageEntityStrike,
+			Spoiler: Api.MessageEntitySpoiler,
+		} as const
+		const cases: Array<{ input: string; entities: Record<string, string[]> }> = [
+			{ input: "**_a_**", entities: { Bold: ["a"], Italic: ["a"] } },
+			{ input: "_**a**_", entities: { Italic: ["a"], Bold: ["a"] } },
+			{ input: "__**a**__", entities: { Underline: ["a"], Bold: ["a"] } },
+			{ input: "**~~a~~**", entities: { Bold: ["a"], Strike: ["a"] } },
+			{ input: "**||a||**", entities: { Bold: ["a"], Spoiler: ["a"] } },
+			{ input: "_||a||_", entities: { Italic: ["a"], Spoiler: ["a"] } },
+			{ input: "**a **b** c**", entities: { Bold: ["a b c"] } },
+			{ input: "*a *b* c*", entities: { Italic: ["a b c"] } },
+			{ input: "~~a ~~b~~ c~~", entities: { Strike: ["a b c"] } },
+			{ input: "**a *b* c**", entities: { Bold: ["a b c"], Italic: ["b"] } },
+		]
+		for (const sample of cases) {
+			const result = formatTelegramText(sample.input)
+			assert.ok(result.text === "a" || result.text === "a b c", sample.input)
+			assert.equal(result.text.includes("**"), false, sample.input)
+			assert.equal(result.text.includes("__"), false, sample.input)
+			assert.equal(result.text.includes("||"), false, sample.input)
+			assert.equal(result.text.includes("~~"), false, sample.input)
+			for (const [name, expected] of Object.entries(sample.entities)) {
+				assert.deepEqual(
+					slicesOf(result, types[name as keyof typeof types]),
+					expected,
+					`${sample.input} ${name}`,
+				)
 			}
 		}
 	})

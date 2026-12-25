@@ -16,6 +16,11 @@ import { formatTelegramText } from "./telegram-format.js"
 export interface SendTextOptions {
 	/** Already laid out for Telegram. Even [] disables GramJS's default Markdown parser. */
 	formattingEntities?: Api.TypeMessageEntity[]
+	/**
+	 * Internal: entities were produced by this plugin's formatter, so an entity
+	 * parse error may safely retry with plainFallbackText.
+	 */
+	pluginFormatted?: boolean
 	replyToMessageId?: number
 	peer?: Api.TypeInputPeer | string
 	threadId?: number
@@ -500,8 +505,8 @@ export async function sendTextReply(
 		})) as Api.Message
 	} catch (error) {
 		throwIfAborted(options.signal)
-		if (options.formattingEntities || !formatted?.entities.length || !isMarkdownParseError(error))
-			throw error
+		const canRetryPlain = !options.formattingEntities || options.pluginFormatted === true
+		if (!canRetryPlain || !formatted?.entities.length || !isMarkdownParseError(error)) throw error
 		return (await client.sendMessage(targetPeer, {
 			message: plainFallbackText(formatted.text, formatted.entities),
 			parseMode: false,
@@ -553,8 +558,8 @@ export async function sendMediaReply(
 		})) as Api.Message
 	} catch (error) {
 		throwIfAborted(options.signal)
-		if (options.formattingEntities || !formatted?.entities.length || !isMarkdownParseError(error))
-			throw error
+		const canRetryPlain = !options.formattingEntities || options.pluginFormatted === true
+		if (!canRetryPlain || !formatted?.entities.length || !isMarkdownParseError(error)) throw error
 		return (await client.sendFile(targetPeer, {
 			file: upload,
 			caption: plainFallbackText(formatted.text ?? options.caption ?? "", formatted.entities),

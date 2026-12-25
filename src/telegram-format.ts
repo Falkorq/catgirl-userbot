@@ -10,143 +10,10 @@ const FENCED_CODE_PATTERN = /\x60\x60\x60([\w.+#-]{0,40})[ \t]*\r?\n([\s\S]+?)\x
 const INLINE_CODE_PATTERN = /\x60(?!\x60)([^\x60\n]+)\x60/uy
 const HEADING_PATTERN = /[ \t]*(#{1,6})[ \t]+(?=\S)/uy
 const BULLET_PATTERN = /[ \t]*[*+][ \t]+(?=\S)/uy
-const DUNDER_PATTERN = /^__([\p{L}\p{N}_]+?)__/u
 const EXTENSION_PATTERN = /^\.\w{1,8}(?!\w)/u
 const SPOILER_PLACEHOLDER = "[спойлер скрыт]"
 const MAX_NESTING = 24
-
-// Common Python/JS dunder identifiers that look like `__underline__` but are
-// code names, not Markdown emphasis.
-const CODE_DUNDERS = new Set([
-	"all",
-	"and",
-	"annotations",
-	"aenter",
-	"aexit",
-	"aiter",
-	"anext",
-	"author",
-	"await",
-	"add",
-	"abs",
-	"bool",
-	"builtins",
-	"bytes",
-	"cached",
-	"call",
-	"ceil",
-	"class",
-	"class_getitem",
-	"complex",
-	"copyright",
-	"date",
-	"del",
-	"delattr",
-	"delete",
-	"description",
-	"dict",
-	"dir",
-	"divmod",
-	"doc",
-	"email",
-	"enter",
-	"eq",
-	"exit",
-	"file",
-	"float",
-	"floor",
-	"floordiv",
-	"format",
-	"future",
-	"ge",
-	"get",
-	"getattr",
-	"getattribute",
-	"getitem",
-	"gt",
-	"hash",
-	"iadd",
-	"iand",
-	"ifloordiv",
-	"ilshift",
-	"imatmul",
-	"imod",
-	"imul",
-	"import",
-	"index",
-	"init",
-	"init_subclass",
-	"int",
-	"invert",
-	"ior",
-	"ipow",
-	"irshift",
-	"isub",
-	"itruediv",
-	"iter",
-	"ixor",
-	"le",
-	"len",
-	"length_hint",
-	"license",
-	"loader",
-	"lshift",
-	"lt",
-	"main",
-	"maintainer",
-	"matmul",
-	"missing",
-	"mod",
-	"module",
-	"mul",
-	"name",
-	"ne",
-	"neg",
-	"new",
-	"next",
-	"or",
-	"package",
-	"path",
-	"pos",
-	"pow",
-	"pycache",
-	"qualname",
-	"radd",
-	"rand",
-	"rdivmod",
-	"repr",
-	"reversed",
-	"rfloordiv",
-	"rlshift",
-	"rmatmul",
-	"rmod",
-	"rmul",
-	"round",
-	"ror",
-	"rpow",
-	"rrshift",
-	"rshift",
-	"rsub",
-	"rtruediv",
-	"rxor",
-	"set",
-	"set_name",
-	"setattr",
-	"setitem",
-	"slots",
-	"spec",
-	"status",
-	"str",
-	"sub",
-	"tests",
-	"mocks",
-	"snapshots",
-	"title",
-	"trunc",
-	"truediv",
-	"version",
-	"xor",
-])
+const DUNDER_TOKEN_PATTERN = /^__[\p{L}\p{N}_]+?__/u
 
 interface SpoilerSpan {
 	start: number
@@ -276,13 +143,7 @@ function canOpen(
 	}
 	const next = input[index + length]
 	if (next === undefined || /\s/u.test(next)) return false
-	if (marker === "**" || marker === "__") {
-		if (/[*~|_]/u.test(next)) return false
-		if (next === "/") return false
-	} else {
-		if (/[*~|_]/u.test(next)) return false
-		if (/[*_~]/u.test(marker[0]!) && next === "/") return false
-	}
+	if (next === "/" && /[*_~]/u.test(marker[0]!)) return false
 	return true
 }
 
@@ -293,7 +154,7 @@ function canClose(input: string, index: number, stop: StopMarker, produced: stri
 	const afterIndex = index + stop.marker.length
 	const after = input[afterIndex]
 	if (after !== undefined) {
-		if (/[\p{L}\p{N}_]/u.test(after)) return false
+		if (/[\p{L}\p{N}]/u.test(after)) return false
 		if (EXTENSION_PATTERN.test(input.slice(afterIndex))) return false
 		if (/[*~|_]/u.test(after) && !stop.nested) return false
 	}
@@ -301,14 +162,6 @@ function canClose(input: string, index: number, stop: StopMarker, produced: stri
 		if (input[index - 1] === "/" || after === "/") return false
 	}
 	return true
-}
-
-function isDunderIdentifier(input: string, index: number): boolean {
-	const match = DUNDER_PATTERN.exec(input.slice(index, index + 160))
-	if (!match) return false
-	if (!CODE_DUNDERS.has(match[1]!.toLowerCase())) return false
-	const after = input[index + match[0].length]
-	return after === undefined || !/[\p{L}\p{N}_]/u.test(after)
 }
 
 function hasUnmatchedSpoilerCloser(input: string, from: number): boolean {
@@ -340,7 +193,7 @@ function spoilerCloseBoundaryOk(input: string, index: number, nested: boolean): 
 	const afterIndex = index + 2
 	const after = input[afterIndex]
 	if (after !== undefined) {
-		if (/[\p{L}\p{N}_|]/u.test(after)) return false
+		if (/[\p{L}\p{N}|]/u.test(after)) return false
 		if (EXTENSION_PATTERN.test(input.slice(afterIndex))) return false
 		if (/[*~_]/u.test(after) && !nested) return false
 	}
@@ -386,6 +239,20 @@ function readAddress(input: string, index: number, stop: StopMarker | undefined)
 }
 
 function addSpan(out: RangeResult, offset: number, child: InlineResult, marker: string): void {
+	// An inner span with the same style as its outer span is redundant; keeping
+	// only the outer entity avoids overlapping duplicate formatting ranges.
+	child.entities = child.entities.filter((entity) => {
+		if (marker === "***")
+			return !(entity instanceof Api.MessageEntityBold || entity instanceof Api.MessageEntityItalic)
+		if (marker === "___")
+			return !(
+				entity instanceof Api.MessageEntityUnderline || entity instanceof Api.MessageEntityItalic
+			)
+		if (marker === "**") return !(entity instanceof Api.MessageEntityBold)
+		if (marker === "__") return !(entity instanceof Api.MessageEntityUnderline)
+		if (marker === "~~" || marker === "~") return !(entity instanceof Api.MessageEntityStrike)
+		return !(entity instanceof Api.MessageEntityItalic)
+	})
 	if (marker === "***") {
 		out.entities.push(new Api.MessageEntityBold({ offset, length: child.text.length }))
 		out.entities.push(new Api.MessageEntityItalic({ offset, length: child.text.length }))
@@ -647,31 +514,38 @@ function parseRange(
 				marker = ch
 				openLength = 1
 			}
-			if (
-				marker &&
-				(!stop || marker !== stop.marker) &&
-				!(marker === "__" && isDunderIdentifier(input, i)) &&
-				canOpen(input, i, marker, openLength, start) &&
-				depth < MAX_NESTING
-			) {
-				const child = parseRange(
-					input,
-					i + openLength,
-					{ marker, kind: "emphasis", nested: context.insideSpan },
-					{
-						allowBlockquotes: false,
-						allowLineBlocks: false,
-						allowSpoilers: context.allowSpoilers && !context.inSpoiler,
-						insideSpan: true,
-						inSpoiler: context.inSpoiler,
-						work: context.work,
-					},
-					depth + 1,
-				)
-				if (child.closed && child.text.length > 0) {
-					addSpan(out, out.text.length, child, marker)
-					i = child.next
-					continue
+			if (marker) {
+				if (marker === "__") {
+					// Single-word `__identifier__` tokens are code names, not underline
+					// markup. Emit the complete literal token so the closing `__` cannot
+					// be consumed by an enclosing span.
+					const dunder = DUNDER_TOKEN_PATTERN.exec(input.slice(i))
+					if (dunder) {
+						out.text += dunder[0]
+						i += dunder[0].length
+						continue
+					}
+				}
+				if (canOpen(input, i, marker, openLength, start) && depth < MAX_NESTING) {
+					const child = parseRange(
+						input,
+						i + openLength,
+						{ marker, kind: "emphasis", nested: context.insideSpan },
+						{
+							allowBlockquotes: false,
+							allowLineBlocks: false,
+							allowSpoilers: context.allowSpoilers && !context.inSpoiler,
+							insideSpan: true,
+							inSpoiler: context.inSpoiler,
+							work: context.work,
+						},
+						depth + 1,
+					)
+					if (child.closed && child.text.length > 0) {
+						addSpan(out, out.text.length, child, marker)
+						i = child.next
+						continue
+					}
 				}
 			}
 		}

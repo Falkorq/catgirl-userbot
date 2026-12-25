@@ -1437,6 +1437,7 @@ async function sendTelegramText(ctx: {
 				try {
 					sent = await sendTextReply(client, config, target.chatId, chunk.text, {
 						formattingEntities: chunk.entities,
+						pluginFormatted: true,
 						replyToMessageId: comment ?? (index === 0 ? parseNumericId(ctx.replyToId) : undefined),
 						peer,
 						threadId: comment ? undefined : ctx.threadId,
@@ -1531,6 +1532,7 @@ async function sendTelegramMedia(ctx: {
 					try {
 						await sendTextReply(client, config, target.chatId, chunk.text, {
 							formattingEntities: chunk.entities,
+							pluginFormatted: true,
 							signal: ctx.signal,
 							peer,
 							replyToMessageId: comment,

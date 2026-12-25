@@ -348,13 +348,14 @@ function scanFenceBlocks(text: string, limit: number): FenceBlock[] {
 				const lang = match[1].trim()
 				const reopenPrefix = `${prefix}\`\`\`${lang}\n`
 				const closingReserve = prefix.length + 4
-				// Never cut the opening fence line, and never emit a synthetic
-				// fence larger than the chunk limit. Pathological overlong fences
-				// are split as plain text instead.
-				if (
-					line.length + closingReserve <= limit &&
-					reopenPrefix.length + closingReserve <= limit
-				) {
+				// The first chunk also needs the opening newline plus one body
+				// character (never reopen an empty code block), and a quoted
+				// mid-line continuation carries an extra quote prefix. Overlong
+				// opening fences are split as plain text instead of overflowing.
+				const continuationPrefix = `${reopenPrefix}${prefix}`
+				const firstChunkNeed = line.length + 2 + closingReserve
+				const continuationNeed = continuationPrefix.length + 1 + closingReserve
+				if (firstChunkNeed <= limit && continuationNeed <= limit) {
 					open = {
 						start: pos,
 						bodyStart: lineEnd + 1,
@@ -450,16 +451,22 @@ export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT):
 		}
 		// Reserve room for the synthetic closing fence inside the code block.
 		const reserved = maxContent - (block.prefix.length + 4)
-		if (reserved > 0) {
-			const candidate = adjustedBreak(remaining, reserved)
-			const candidateBlock = fenceAt(blocks, remainingStart + candidate)
-			if (!candidateBlock) {
-				pushPlain(candidate)
-				continue
-			}
-			end = candidate
-			block = candidateBlock
+		if (reserved <= 0) {
+			// Defensive guard for pathological boundary states: treat this
+			// fence block as plain text so no chunk can exceed the limit.
+			const index = blocks.indexOf(block)
+			if (index >= 0) blocks.splice(index, 1)
+			pushPlain(end)
+			continue
 		}
+		const candidate = adjustedBreak(remaining, reserved)
+		const candidateBlock = fenceAt(blocks, remainingStart + candidate)
+		if (!candidateBlock) {
+			pushPlain(candidate)
+			continue
+		}
+		end = candidate
+		block = candidateBlock
 		// Never cut the opening fence line itself or reopen an empty code block.
 		if (remainingStart + end <= block.bodyStart) {
 			if (block.start > remainingStart) {

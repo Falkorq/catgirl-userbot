@@ -293,6 +293,28 @@ describe("splitTextForTelegram", () => {
 		}
 	})
 
+	it("never exceeds the limit at the quoted or unquoted opening-fence guard boundary", () => {
+		const body = "const a = 1\nconst b = 2\nconst c = 3"
+		const quotedBody = body
+			.split("\n")
+			.map((line) => `> ${line}`)
+			.join("\n")
+		for (const langLength of [49, 50, 51, 52, 53]) {
+			const text = `\`\`\`${"a".repeat(langLength)}\n${body}\n\`\`\``
+			const chunks = splitTextForTelegram(text, 60)
+			assert.ok(chunks.length >= 1)
+			for (const chunk of chunks)
+				assert.ok(chunk.length <= 60, `chunk exceeds limit: ${chunk.length}\n${chunk}`)
+		}
+		for (const langLength of [43, 44, 45, 46, 47]) {
+			const text = `> \`\`\`${"a".repeat(langLength)}\n${quotedBody}\n> \`\`\``
+			const chunks = splitTextForTelegram(text, 60)
+			assert.ok(chunks.length >= 1)
+			for (const chunk of chunks)
+				assert.ok(chunk.length <= 60, `chunk exceeds limit: ${chunk.length}\n${chunk}`)
+		}
+	})
+
 	it("slices formatted entities at formatted chunk boundaries", () => {
 		const text = `${"a".repeat(20)}bcd`
 		const chunks = splitFormattedTextForTelegram(

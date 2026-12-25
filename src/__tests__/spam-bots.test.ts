@@ -117,6 +117,31 @@ describe("spam-bot channel and bio classifier", () => {
 		}
 	})
 
+	it("does not flag normal VPN bloggers or anime/hentai art channels without promo or bot context", () => {
+		for (const [title, bio] of [
+			["VPN обзор", "Обзоры VPN. Пишите @admin"],
+			["Безопасность в сети", "VPN, t.me/x"],
+			["Хентай арт", "художник, рисую аниме"],
+			["Porn art", "художник, рисую аниме"],
+			["Хентай клуб", ""],
+			["Дрочильня", ""],
+		] as const) {
+			assert.equal(spamBotChannel(title, bio), false, `${title} / ${bio}`)
+		}
+		for (const bio of ["VPN, t.me/x", "Обзоры VPN. Пишите @admin", "люблю VPN, вот ссылка"]) {
+			assert.equal(spamBotBio(bio), false, bio)
+		}
+		for (const title of ["VPN 2 месяца", "VPN 3 недели", "ВПН на месяц"]) {
+			assert.equal(spamBotChannel(title), false, title)
+		}
+	})
+
+	it("still flags generic NSFW stems when paired with a bot or real promo context", () => {
+		for (const title of ["Хентай бот", "Porn bot", "Порно бот"]) {
+			assert.equal(spamBotChannel(title), true, title)
+		}
+	})
+
 	it("folds case, ё and invisible characters before matching", () => {
 		assert.equal(spamBotChannel("ИИ РАЗДЕ\u200bНЕТ 👀", ""), true)
 		assert.equal(spamBotChannel("ТВОЯ ПОХОТЛИВАЯ ДЫРКА"), true)

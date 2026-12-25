@@ -93,6 +93,7 @@ type RoomPolicy = {
 	markedAuthorBio?: string
 	history?: boolean
 	blockedIds?: number[]
+	crocodileAdmins?: number[]
 }
 
 async function start(
@@ -297,7 +298,9 @@ async function start(
 					? new Api.InputPeerUser({ userId: bigInt(peer), accessHash: bigInt.one })
 					: cleanSpamAfterBan && peer instanceof Api.PeerUser && peer.userId.equals(bannedAuthor.id)
 						? new Api.InputPeerUser({ userId: peer.userId, accessHash: bigInt.one })
-						: inputChat,
+						: crocodile && typeof peer === "string" && /^[1-9]\d*$/u.test(peer)
+							? new Api.InputPeerUser({ userId: bigInt(peer), accessHash: bigInt.one })
+							: inputChat,
 		getEntity: async (peer: unknown) => {
 			if (roomPolicy.publicationTest && peer === "@my_edits")
 				return new Api.Channel({
@@ -432,7 +435,7 @@ async function start(
 				return new Api.messages.BotCallbackAnswer({ cacheTime: 0, message: "Подтверждение" })
 			}
 			if (
-				(deleteAdminBotByReply || cleanSpamAfterBan) &&
+				(deleteAdminBotByReply || cleanSpamAfterBan || crocodile) &&
 				rpc instanceof Api.channels.GetParticipant
 			) {
 				const self = rpc.participant instanceof Api.InputPeerSelf
@@ -469,6 +472,21 @@ async function start(
 							bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: banUntil }),
 						}),
 						users: [bannedAuthor],
+					}
+				}
+				if (!self && crocodile) {
+					assert.ok(rpc.participant instanceof Api.InputPeerUser)
+					const userId = rpc.participant.userId
+					return {
+						participant: roomPolicy.crocodileAdmins?.some((id) => bigInt(id).equals(userId))
+							? new Api.ChannelParticipantAdmin({
+									userId,
+									promotedBy: bigInt.one,
+									date: 1,
+									adminRights: new Api.ChatAdminRights({}),
+								})
+							: new Api.ChannelParticipant({ userId, date: 1 }),
+						users: [],
 					}
 				}
 				if (!self)
@@ -1284,6 +1302,9 @@ it("lets comments from normal channels and ordinary 18+ bios continue as regular
 		["Художник | Арт", "18+ арт"],
 		["Как настроить VPN", "для телефона, ноутбука и планшета"],
 		["VPN", "25 лет"],
+		["VPN обзор", "Обзоры VPN. Пишите @admin"],
+		["Безопасность в сети", "VPN, t.me/x"],
+		["Хентай арт", "художник, рисую аниме"],
 	]) {
 		const { push, checkpoint, profileCalls, staffActions, deletions, turns, rows } =
 			await startModeratedDiscussion(t, {
@@ -1673,6 +1694,69 @@ it("guesses from the Crocodile leader and clicks the current game button on requ
 	)
 	assert.deepEqual(sent, ["ёжики", "ёжик", question])
 	assert.equal(turns.length, turnsBeforeButton)
+})
+
+it("lets ordinary short chat, admin warnings and authorized senders through while a Crocodile round is open", async (t) => {
+	const { push, checkpoint, turns, sent, gamePrompts } = await start(
+		t,
+		["7", "23"],
+		false,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		1,
+		undefined,
+		true,
+		false,
+		true,
+		true,
+		false,
+		false,
+		{ crocodileAdmins: [24] },
+	)
+	await push(66, "Alpha объясняет слово", {
+		entities: [new Api.MessageEntityMentionName({ offset: 0, length: 5, userId: bigInt(20) })],
+	})
+	const clueId = await push(20, "Маленький зверь, сворачивается в клубок")
+	await until(() => sent.length >= 1, gameWaitMs)
+	assert.deepEqual(sent, ["ёжики"])
+	assert.equal(turns.length, 0)
+
+	for (const text of ["согласен", "интересно", "лол"]) await checkpoint(await push(21, text))
+	assert.deepEqual(
+		turns.map((turn) => turn.RawBody),
+		["согласен", "интересно", "лол"],
+	)
+	assert.equal(gamePrompts.length, 1)
+
+	// A Telegram admin who is not a priority sender is never swallowed, even for a guess-shaped word.
+	await checkpoint(await push(24, "варн"))
+	await checkpoint(await push(24, "дикобраз"))
+	// A command-authorized sender without a priority role is not consumed as a player guess either.
+	await checkpoint(await push(23, "ехидна"))
+	assert.deepEqual(
+		turns.map((turn) => turn.RawBody),
+		["согласен", "интересно", "лол", "варн", "дикобраз", "ехидна"],
+	)
+
+	// Real guesses from ordinary players are still recorded: focused, reply to a hint, and addressed.
+	await checkpoint(await push(21, "дикобраз"))
+	const hintReply = await push(21, "крот", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: clueId }),
+	})
+	await checkpoint(hintReply)
+	await checkpoint(await push(21, "Юки, ехидна"))
+	assert.equal(turns.length, 6)
+	const clarification = await push(20, "Другая форма, единственное число", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: hintReply }),
+	})
+	await until(() => sent.length >= 2, gameWaitMs)
+	await checkpoint(clarification)
+	assert.deepEqual(sent, ["ёжики", "ёжик"])
+	assert.equal(turns.length, 6)
+	assert.deepEqual(gamePrompts[1]?.history, ["Маленький зверь, сворачивается в клубок"])
 })
 
 it("edits a current ban on a trusted reply to the receipt once, without another cleanup or model turn", async (t) => {

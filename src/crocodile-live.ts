@@ -33,6 +33,7 @@ type GameTurn = {
 	repeated: Set<string>
 	last: number
 	focusedAt?: number
+	guessExempt?: Map<string, boolean>
 	pending?: AbortController
 	sentAt?: number
 	budget: number
@@ -51,6 +52,10 @@ type Job = {
 	selfId: string
 	message: Api.Message
 	staff: boolean
+	/** Command-authorized senders are never captured as player guesses. */
+	exemptFromGuess?: boolean
+	/** Optional live check for Telegram group admins, called only for guess candidates. */
+	isGroupAdmin?: () => Promise<boolean>
 	signal: AbortSignal
 	permitted: (click: boolean) => boolean
 	generate: (
@@ -101,10 +106,31 @@ const explicitPlay =
 	/^(?:юки[ ,]+)?(?:перебирай|(?:слова|варианты) перебирай|угадай|угадывай|попробуй угадать|повтори слово|стоп игра|хватит (?:перебирать|играть|угадывать)|не (?:угадывай|перебирай)|перестань играть)(?!\p{L})/iu
 const directedClue = /^(?:юки|yuki)[ ,!]+(?:угадай(?: слово)?|подсказка)[, :!]+(.+)$/isu
 const addressedHint = /^(?:юки|yuki)[ ,!]+(.+)$/isu
+const addressPrefix = /^(?:юки|yuki)[\s,!:.]+(.+)$/isu
+const guessShape = /^[а-яё-]{3,40}(?: [а-яё-]{2,32})?$/iu
+const guessStop =
+	/(?:^| )(?:привет|пока|спасибо|прости|как|кто|почему|где|мне|тут|будет|я|он|она|ты|вы|они|это|так|все|да|нет|ладно|точно|нормально|понятно|окей|хорошо|подожди|стоп|смотри)(?: |$)/iu
+// A single reaction or moderation word during a round is ordinary chat, not a
+// guess; it must reach the model instead of being stored as a player answer.
+const ambiguousGuess =
+	/^(?:ага|угу|ясно|понятно|понял|поняла|интересно|смешно|согласен|согласна|лол|рофл|кринж|прикольно|забавно|круто|класс|классно|странно|верно|правильно|неправильно|может|наверное|конечно|реально|правда|хаха|хах|хм|ого|вау|жаль|обидно|страшно|жесть|капец|топ|имба|ок|окей|хорошо|ладно|точно|нормально|да|нет|варн|бан|мут|спасибо|привет|пока|прости|хз|не знаю|без понятия|не уверен|не уверена)$/iu
 function inFocus(turn: GameTurn, now: number) {
 	return turn.focusedAt !== undefined && now >= turn.focusedAt && now - turn.focusedAt < focusMs
 }
 const norm = (word: string) => word.toLowerCase().replaceAll("ё", "е").trim()
+function guessCandidate(turn: GameTurn, text: string) {
+	if (!turn.hints.length || isQuestion(text) || !guessShape.test(text)) return
+	if (guessStop.test(text) || side.test(text) || unrelated.test(text)) return
+	if (ambiguousGuess.test(norm(text)) || !shouldHandleGuess(text)) return
+	return text
+}
+function addressedGuessCandidate(turn: GameTurn, text: string) {
+	const rest = addressPrefix.exec(text)?.[1]?.trim()
+	if (!rest) return
+	if (more.test(rest) || again.test(rest) || repeat.test(rest) || stop.test(rest)) return
+	if (personal.test(rest) && !definition.test(rest)) return
+	return guessCandidate(turn, rest)
+}
 function plain(m: Api.Message, chatId: string, now: number) {
 	const rawDate = (m as unknown as { date?: unknown }).date
 	const messageTime =
@@ -178,6 +204,26 @@ export class LiveCrocodile {
 		const r = this.rooms.get(chatId) ?? { boundary: 0 }
 		this.rooms.set(chatId, r)
 		return r
+	}
+	private recordGuess(t: GameTurn, messageId: number, sender: string, text: string) {
+		t.playerGuesses.set(messageId, text)
+		if (t.playerGuesses.size > 32) t.playerGuesses.delete(t.playerGuesses.keys().next().value!)
+		if (t.players.size < 128) t.players.add(sender)
+	}
+	// Staff, command-authorized senders and Telegram group admins must never be
+	// consumed as player guesses; their messages stay on the normal chat path.
+	private async privilegedGuess(sender: string, t: GameTurn, p: Job) {
+		if (p.staff || p.exemptFromGuess) return true
+		if (!p.isGroupAdmin) return false
+		const cached = t.guessExempt?.get(sender)
+		if (cached !== undefined) return cached
+		let exempt = true
+		try {
+			exempt = (await p.isGroupAdmin()) === true
+		} catch {}
+		if (!t.guessExempt) t.guessExempt = new Map()
+		t.guessExempt.set(sender, exempt)
+		return exempt
 	}
 	observe(m: Api.Message, chatId: string, botId: string) {
 		if (
@@ -356,15 +402,23 @@ export class LiveCrocodile {
 			shouldHandleGuess(addressedText)
 				? addressedText
 				: undefined
+		const addressedGuess = host ? undefined : addressedGuessCandidate(t, text)
 		const clue = directed ?? addressedClue ?? text
 		const explicitClue = host && (!!directed || resumeClue.test(text))
 		if (
 			!related &&
 			!explicitClue &&
 			!inFocus(t, this.now()) &&
+			!addressedGuess &&
 			!(control && (explicitPlay.test(text) || stop.test(text)))
 		)
 			return false
+		// An explicit guess addressed to Yuki is tied to the game even after the
+		// focus window; everyone else's addressed text still reaches normal chat.
+		if (!host && addressedGuess && !(await this.privilegedGuess(sender, t, p))) {
+			this.recordGuess(t, m.id, sender, addressedGuess)
+			return true
+		}
 		// The host may start a conversation before the bot closes the round. Let
 		// that reach the normal queue, including questions without a question mark.
 		// Another participant speaking on the side must not cancel an ongoing guess.
@@ -385,21 +439,10 @@ export class LiveCrocodile {
 			return false
 		}
 		if (!host) {
-			if (
-				!control &&
-				!isQuestion(text) &&
-				/^[а-яё-]{3,40}(?: [а-яё-]{2,32})?$/iu.test(text) &&
-				!/(?:^| )(?:привет|пока|спасибо|прости|как|кто|почему|где|мне|тут|будет|я|он|она|ты|вы|они|это|так|все|да|нет|ладно|точно|нормально|понятно|окей|хорошо|подожди|стоп|смотри)(?: |$)/iu.test(
-					text,
-				) &&
-				!side.test(text) &&
-				!unrelated.test(text) &&
-				shouldHandleGuess(text) &&
-				t.hints.length
-			) {
-				t.playerGuesses.set(m.id, text)
-				if (t.playerGuesses.size > 32) t.playerGuesses.delete(t.playerGuesses.keys().next().value!)
-				if (t.players.size < 128) t.players.add(sender)
+			const guess =
+				!control && (related || inFocus(t, this.now())) ? guessCandidate(t, text) : undefined
+			if (guess && !(await this.privilegedGuess(sender, t, p))) {
+				this.recordGuess(t, m.id, sender, guess)
 				return true
 			}
 			if (!control || !p.staff) return false

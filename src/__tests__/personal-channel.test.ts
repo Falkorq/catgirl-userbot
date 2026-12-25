@@ -376,6 +376,8 @@ it("leaves ordinary 18+ bios clear without asking for a second profile read", as
 		"люблю хентай, @anya",
 		"люблю аниме, хентай, 18+",
 		"люблю хентай, пишите в лс",
+		"VPN, t.me/x",
+		"Обзоры VPN. Пишите @admin",
 	]) {
 		const f = fixture(t)
 		f.state.linked = false
@@ -414,6 +416,12 @@ it("marks linked NSFW and VPN spam-bot channels and keeps normal channels clear"
 		["Про VPN и безопасность", "VPN обсуждение"],
 		["VPN", "25 лет"],
 		["VPN и безопасность", "мне 25 лет"],
+		["VPN обзор", "Обзоры VPN. Пишите @admin"],
+		["Безопасность в сети", "VPN, t.me/x"],
+		["Хентай арт", "художник, рисую аниме"],
+		["Porn art", "художник, рисую аниме"],
+		["Хентай клуб", ""],
+		["Дрочильня", ""],
 	]) {
 		const f = fixture(t, title)
 		f.state.profile.fullUser = full({ about })

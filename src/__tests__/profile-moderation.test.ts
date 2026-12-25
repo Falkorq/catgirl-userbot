@@ -624,6 +624,12 @@ it("keeps comments from ordinary channels and normal 18+ bios on the normal path
 		["VPN и безопасность", "мне 25 лет"],
 		["Обычный канал", "люблю VPN и скидки"],
 		["Обычный канал", "VPN, free"],
+		["VPN обзор", "Обзоры VPN. Пишите @admin"],
+		["Безопасность в сети", "VPN, t.me/x"],
+		["Хентай арт", "художник, рисую аниме"],
+		["Porn art", "художник, рисую аниме"],
+		["Хентай клуб", ""],
+		["Дрочильня", ""],
 	] as const) {
 		const f = fixture(t)
 		f.state.title = title
@@ -633,6 +639,24 @@ it("keeps comments from ordinary channels and normal 18+ bios on the normal path
 		assert.deepEqual(f.deletes, [], title)
 		assert.deepEqual(f.records, [], title)
 		assert.ok(f.current.has(101), title)
+	}
+})
+
+it("does not ban bio-only normal VPN or NSFW hobby profiles", async (t) => {
+	for (const about of [
+		"VPN, t.me/x",
+		"Обзоры VPN. Пишите @admin",
+		"художник, рисую аниме",
+		"люблю хентай и аниме",
+	]) {
+		const f = fixture(t)
+		f.state.linked = false
+		f.state.about = about
+		assert.equal(await f.review(f.input()), false, about)
+		assert.deepEqual(f.bans, [], about)
+		assert.deepEqual(f.deletes, [], about)
+		assert.deepEqual(f.records, [], about)
+		assert.ok(f.current.has(101), about)
 	}
 })
 

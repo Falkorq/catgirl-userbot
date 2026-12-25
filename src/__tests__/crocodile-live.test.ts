@@ -759,6 +759,148 @@ it("records player guesses sent as replies and uses them for related clarificati
 	assert.deepEqual(f.sent, ["ёжик"])
 })
 
+it("lets ordinary short reactions through during a focused round and keeps real guesses", async () => {
+	const f = fixture()
+	f.start()
+	await f.input(host, clue, { generate: async () => [] })
+	assert.equal(f.game.focused(chatId), true)
+	const ordinary: [string, number][] = []
+	for (const text of ["согласен", "интересно", "понял", "смешно", "лол", "ага"]) {
+		const m = f.message(player, text)
+		ordinary.push([text, m.id])
+		assert.equal(await f.input(player, m.message, { message: m }), false, text)
+	}
+	// None of the reactions was stored as a player guess: a host reply to one is unrelated.
+	const notRelated = f.message(host, "Нет, это не он", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: ordinary[0][1] }),
+	})
+	assert.equal(
+		await f.input(host, notRelated.message, {
+			message: notRelated,
+			generate: async () => assert.fail("ordinary chat became a guess"),
+		}),
+		false,
+	)
+	// A real focused guess is still recorded and can be clarified by the host.
+	const guess = f.message(player, "дикобраз")
+	assert.equal(await f.input(player, guess.message, { message: guess }), true)
+	const hints: string[] = []
+	const clarification = f.message(host, "Нет, это не он", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: guess.id }),
+	})
+	assert.equal(
+		await f.input(host, clarification.message, {
+			message: clarification,
+			generate: async (hint) => {
+				hints.push(hint)
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(hints, ["К слову дикобраз. Нет, это не он"])
+})
+
+it("records guesses addressed to Yuki and replies after focus expires, but ignores unrelated chat", async () => {
+	const f = fixture()
+	f.start()
+	const clueMessage = f.message(host, clue)
+	await f.input(host, clueMessage.message, { message: clueMessage, generate: async () => [] })
+	f.advance(120_000)
+	assert.equal(f.game.focused(chatId), false)
+	assert.equal(await f.input(player, "дикобраз"), false)
+	const addressed = f.message(player, "Юки, дикобраз")
+	assert.equal(await f.input(player, addressed.message, { message: addressed }), true)
+	const hints: string[] = []
+	const clarification = f.message(host, "Нет, это не он", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: addressed.id }),
+	})
+	assert.equal(
+		await f.input(host, clarification.message, {
+			message: clarification,
+			generate: async (hint) => {
+				hints.push(hint)
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(hints, ["К слову дикобраз. Нет, это не он"])
+	const english = f.message(player, "Yuki, крот")
+	assert.equal(await f.input(player, english.message, { message: english }), true)
+	f.advance(120_000)
+	assert.equal(f.game.focused(chatId), false)
+	const reply = f.message(player, "ехидна", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: clueMessage.id }),
+	})
+	assert.equal(await f.input(player, reply.message, { message: reply }), true)
+	for (const text of [
+		"Юки, помоги выбрать",
+		"Юки, как дела",
+		"Юки, согласен",
+		"Юки, лол",
+		"Юки, это дикобраз?",
+	]) {
+		assert.equal(await f.input(player, text), false, text)
+	}
+})
+
+it("never consumes staff, group admins or command-authorized senders as player guesses", async () => {
+	for (const kind of ["staff", "authorized", "admin"] as const) {
+		const f = fixture()
+		f.start()
+		await f.input(host, clue, { generate: async () => [] })
+		let checks = 0
+		const overrides: Partial<Job> =
+			kind === "staff"
+				? { staff: true }
+				: kind === "authorized"
+					? { exemptFromGuess: true }
+					: {
+							isGroupAdmin: async () => {
+								checks++
+								return true
+							},
+						}
+		const guess = f.message(player, "дикобраз")
+		assert.equal(
+			await f.input(player, guess.message, { message: guess, ...overrides }),
+			false,
+			`${kind}: guess`,
+		)
+		const warn = f.message(player, "варн")
+		assert.equal(
+			await f.input(player, warn.message, { message: warn, ...overrides }),
+			false,
+			`${kind}: warn`,
+		)
+		const addressed = f.message(player, "Юки, крот")
+		assert.equal(
+			await f.input(player, addressed.message, { message: addressed, ...overrides }),
+			false,
+			`${kind}: addressed`,
+		)
+		if (kind === "admin") assert.equal(checks, 1, "admin status is cached per sender")
+		const reply = f.message(host, "Нет, это не он", {
+			replyTo: new Api.MessageReplyHeader({ replyToMsgId: guess.id }),
+		})
+		assert.equal(
+			await f.input(host, reply.message, {
+				message: reply,
+				generate: async () => assert.fail("privileged guess became related"),
+			}),
+			false,
+			`${kind}: related`,
+		)
+		const normal = f.message(player, "ехидна")
+		assert.equal(
+			await f.input(player, normal.message, { message: normal }),
+			true,
+			`${kind}: normal guess`,
+		)
+	}
+})
+
 it("handles year and emoji clues", async () => {
 	const f = fixture()
 	f.start()

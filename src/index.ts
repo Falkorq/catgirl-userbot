@@ -10017,11 +10017,8 @@ export const createGatewayAdapter = (
 					(!text.startsWith("/") || /^\/start@Crocodile_Game_Bot$/iu.test(text)) &&
 					!shouldReviewForModeration(text)
 				) {
-					const role = priorityRole(
-						config,
-						senderId,
-						isCommandAuthorized(ctx.cfg, senderId, CHANNEL_ID),
-					)
+					const commandAuthorized = isCommandAuthorized(ctx.cfg, senderId, CHANNEL_ID)
+					const role = priorityRole(config, senderId, commandAuthorized)
 					const staff =
 						isCleanupRequest(chatId, senderId, message) ||
 						isStaffRequest(text, role, !!localReplyId(message)) ||
@@ -10077,6 +10074,18 @@ export const createGatewayAdapter = (
 								chatId,
 								botId,
 								staff: !!role,
+								exemptFromGuess:
+									commandAuthorized ||
+									Object.values(config.prioritySenders ?? {}).includes(senderId),
+								isGroupAdmin: async () => {
+									try {
+										return isTelegramAdminRole(
+											(await resolveChatParticipant(client, chatId, senderId)).role,
+										)
+									} catch {
+										return true
+									}
+								},
 								signal: combinedSignal,
 								selfId: state.self?.id ?? (await getSelfIdentity(client, state))?.id ?? "",
 								permitted,

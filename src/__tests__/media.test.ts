@@ -10,6 +10,7 @@ import {
 	mediaFactInput,
 	splitTextForTelegram,
 } from "../media.js"
+import { formatTelegramText } from "../telegram-format.js"
 
 describe("inbound media extraction", () => {
 	it("maps photos to image facts with a real content type and extension", () => {
@@ -212,6 +213,30 @@ describe("splitTextForTelegram", () => {
 			assert.ok(at > cursor, line)
 			cursor = at
 		}
+	})
+
+	it("never reopens an empty code block at a chunk boundary", () => {
+		const checkChunks = (text: string, limit: number): void => {
+			const chunks = splitTextForTelegram(text, limit)
+			assert.ok(chunks.length >= 2)
+			for (const chunk of chunks) {
+				assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}\n${chunk}`)
+				assert.equal(fenceCount(chunk) % 2, 0, chunk)
+				assert.ok(!formatTelegramText(chunk).text.includes("```"), chunk)
+			}
+		}
+		const lines = Array.from({ length: 30 }, (_, index) => `const value${index} = ${index + 100}`)
+		for (const limit of [120, 4096]) {
+			for (let pad = limit - 55; pad <= limit - 12; pad++) {
+				for (const lang of ["", "ts", "python"]) {
+					const text = `${"а".repeat(pad)}\n\n\`\`\`${lang}\n${lines.join("\n")}\n\`\`\`\nГотово.`
+					checkChunks(text, limit)
+				}
+			}
+		}
+		// Default-limit production reproduction: the fence opens right before the reserved boundary.
+		const defaultText = `${"а".repeat(4070)}\n\n\`\`\`ts\n${lines.join("\n")}\n\`\`\`\nГотово.`
+		checkChunks(defaultText, 4096)
 	})
 
 	it("hard-splits a single long code line without losing characters", () => {

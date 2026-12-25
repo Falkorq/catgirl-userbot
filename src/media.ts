@@ -434,13 +434,13 @@ export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT):
 			end = candidate
 			block = candidateBlock
 		}
-		// Never cut the opening fence line itself.
-		if (remainingStart + end < block.bodyStart && block.start >= remainingStart) {
+		// Never cut the opening fence line itself or reopen an empty code block.
+		if (remainingStart + end <= block.bodyStart) {
 			if (block.start > remainingStart) {
 				pushPlain(block.start - remainingStart)
 				continue
 			}
-			const openingEnd = Math.min(remaining.length, block.bodyStart - remainingStart)
+			const openingEnd = Math.min(remaining.length, block.bodyStart - remainingStart + 1)
 			if (openingEnd > end) {
 				end = openingEnd
 				block = fenceAt(blocks, remainingStart + end)

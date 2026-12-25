@@ -31,12 +31,18 @@ function fixture() {
 			controls.wait(ms, signal)
 		},
 	)
-	function message(sender: string, text: string, extra = {}) {
+	function message(
+		sender: string,
+		text: string,
+		extra = {},
+		profile: { firstName?: string; lastName?: string } = {},
+	) {
 		const user = new Api.User({
 			id: bigInt(sender),
 			bot: sender === botId,
 			username: sender === botId ? "Crocodile_Game_Bot" : undefined,
-			firstName: sender === host ? "Alpha" : "Боря",
+			firstName: profile.firstName ?? (sender === host ? "Alpha" : "Боря"),
+			lastName: profile.lastName,
 		})
 		const m = new Api.Message({
 			date: Math.floor(now / 1000),
@@ -461,4 +467,247 @@ it("keeps second-person definitions as clues and refuses to target an unrelated 
 	})
 	assert.equal(await f.input(player, message.message, { message, staff: true }), false)
 	assert.deepEqual(f.sent, ["ковёр"])
+})
+
+it("keeps focus and records clues addressed to Yuki", async () => {
+	const f = fixture()
+	f.start()
+	const initial: string[] = []
+	assert.equal(
+		await f.input(host, clue, {
+			generate: async (hint) => {
+				initial.push(hint)
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(initial, [clue])
+	assert.equal(f.game.focused(chatId), true)
+	for (const [text, expected] of [
+		["Юки, колючий зверёк", "колючий зверёк"],
+		["Юки, подсказка: живёт в лесу", "живёт в лесу"],
+		["Юки, подсказка про зверька", "про зверька"],
+	] as const) {
+		const seen: string[] = []
+		assert.equal(
+			await f.input(host, text, {
+				generate: async (hint) => {
+					seen.push(hint)
+					return []
+				},
+			}),
+			true,
+			text,
+		)
+		assert.deepEqual(seen, [expected], text)
+		assert.equal(f.game.focused(chatId), true, text)
+	}
+	const guess = f.message(player, "дикобраз")
+	assert.equal(await f.input(player, guess.message, { message: guess }), true)
+	const updates: string[] = []
+	const history: string[] = []
+	assert.equal(
+		await f.input(host, "А ещё он сворачивается в клубок", {
+			generate: async (hint, _previous, _count, _signal, clues) => {
+				updates.push(hint)
+				history.push(...(clues ?? []))
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(updates, ["А ещё он сворачивается в клубок"])
+	assert.deepEqual(history, [clue, "колючий зверёк", "живёт в лесу", "про зверька"])
+	assert.equal(f.game.focused(chatId), true)
+})
+
+it("still routes the host's addressed personal questions to chat", async () => {
+	for (const text of ["Юки, помоги выбрать", "Юки, как дела?", "Юки, какой вариант?"]) {
+		const f = fixture()
+		f.start()
+		await f.input(host, clue, { generate: async () => [] })
+		assert.equal(f.game.focused(chatId), true)
+		assert.equal(
+			await f.input(host, text, {
+				generate: async () => assert.fail("addressed personal text became a clue"),
+			}),
+			false,
+			text,
+		)
+		assert.equal(f.game.focused(chatId), false, text)
+		assert.equal(f.game.active(chatId), true, text)
+	}
+})
+
+it("matches full FirstName LastName when binding starter and explainer roles", async () => {
+	const hostProfile = { firstName: "Alpha", lastName: "Beta" }
+	const f = fixture()
+	const announce = f.message(
+		host,
+		"Юки сейчас я запущу бота и тебе нужно будет угадать слово по моим подсказкам",
+		{},
+		hostProfile,
+	)
+	await f.input(host, announce.message, { message: announce })
+	f.game.observe(f.message(botId, "Alpha   BETA объясняет слово 🐊"), chatId, botId)
+	assert.equal(f.game.active(chatId), true)
+	const clues: string[] = []
+	const clueMessage = f.message(host, clue, {}, hostProfile)
+	assert.equal(
+		await f.input(host, clueMessage.message, {
+			message: clueMessage,
+			generate: async (hint) => {
+				clues.push(hint)
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(clues, [clue])
+
+	const reply = fixture()
+	const notice = reply.message(botId, "Alpha Beta объясняет слово 🐊")
+	reply.game.observe(notice, chatId, botId)
+	const other = reply.message(
+		player,
+		clue,
+		{ replyTo: new Api.MessageReplyHeader({ replyToMsgId: notice.id }) },
+		{ firstName: "Alpha", lastName: "Gamma" },
+	)
+	assert.equal(
+		await reply.input(player, other.message, {
+			message: other,
+			generate: async () => assert.fail("a player with the same first name became the explainer"),
+		}),
+		false,
+	)
+	const hostReply = reply.message(
+		host,
+		clue,
+		{ replyTo: new Api.MessageReplyHeader({ replyToMsgId: notice.id }) },
+		{ firstName: "alpha", lastName: " BETA " },
+	)
+	const seen: string[] = []
+	assert.equal(
+		await reply.input(host, hostReply.message, {
+			message: hostReply,
+			generate: async (hint) => {
+				seen.push(hint)
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(seen, [clue])
+
+	const firstOnly = fixture()
+	const firstNotice = firstOnly.message(botId, "Alpha объясняет слово 🐊")
+	firstOnly.game.observe(firstNotice, chatId, botId)
+	const fullSender = firstOnly.message(
+		host,
+		clue,
+		{ replyTo: new Api.MessageReplyHeader({ replyToMsgId: firstNotice.id }) },
+		{ firstName: "Alpha", lastName: "Beta" },
+	)
+	assert.equal(
+		await firstOnly.input(host, fullSender.message, {
+			message: fullSender,
+			generate: async () => [],
+		}),
+		true,
+	)
+
+	const next = fixture()
+	const first = next.message(botId, "Alpha объясняет слово 🐊", {
+		entities: [new Api.MessageEntityMentionName({ offset: 0, length: 5, userId: bigInt(host) })],
+	})
+	next.game.observe(first, chatId, botId)
+	const spoken = next.message(host, clue, {}, hostProfile)
+	await next.input(host, spoken.message, { message: spoken, generate: async () => [] })
+	next.win()
+	next.game.observe(next.message(botId, "Alpha Beta объясняет слово 🐊"), chatId, botId)
+	const following = next.message(host, "Он любит мёд", {}, hostProfile)
+	assert.equal(
+		await next.input(host, following.message, {
+			message: following,
+			generate: async () => [],
+		}),
+		true,
+	)
+})
+
+it("keeps player guesses separate and ignores their side control during a live clue", async () => {
+	const f = fixture()
+	f.start()
+	await f.input(host, clue, { generate: async () => [] })
+	const pending = Promise.withResolvers<string[]>()
+	const entered = Promise.withResolvers<AbortSignal>()
+	const work = f.input(host, "А ещё он колючий", {
+		generate: async (_hint, _previous, _count, signal) => {
+			entered.resolve(signal)
+			return pending.promise
+		},
+	})
+	const signal = await entered.promise
+
+	const guess = f.message(player, "дикобраз")
+	assert.equal(await f.input(player, guess.message, { message: guess }), true)
+	for (const text of [
+		"перебирай",
+		"угадай",
+		"повтори",
+		"стоп",
+		"какие новости",
+		"Юки, помоги выбрать",
+	])
+		assert.equal(await f.input(player, text), false, text)
+	assert.equal(signal.aborted, false)
+	assert.equal(f.game.active(chatId), true)
+	assert.equal(f.game.focused(chatId), true)
+	assert.deepEqual(f.sent, [])
+
+	pending.resolve(["ёжик"])
+	await work
+	assert.deepEqual(f.sent, ["ёжик"])
+
+	const hints: string[] = []
+	const history: string[] = []
+	const clarification = f.message(host, "Нет, это не он", {
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: guess.id }),
+	})
+	assert.equal(
+		await f.input(host, clarification.message, {
+			message: clarification,
+			generate: async (hint, _previous, _count, _signal, clues) => {
+				hints.push(hint)
+				history.push(...(clues ?? []))
+				return []
+			},
+		}),
+		true,
+	)
+	assert.deepEqual(hints, ["К слову дикобраз. Нет, это не он"])
+	assert.deepEqual(history, [clue, "А ещё он колючий"])
+	assert.equal(f.game.focused(chatId), true)
+})
+
+it("handles year and emoji clues", async () => {
+	const f = fixture()
+	f.start()
+	const seen: string[] = []
+	for (const text of ["В 2024 году зверёк с иголками 🦔", "🐊"]) {
+		assert.equal(
+			await f.input(host, text, {
+				generate: async (hint) => {
+					seen.push(hint)
+					return []
+				},
+			}),
+			true,
+			text,
+		)
+		assert.equal(f.game.focused(chatId), true, text)
+	}
+	assert.deepEqual(seen, ["В 2024 году зверёк с иголками 🦔", "🐊"])
 })

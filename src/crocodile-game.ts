@@ -18,19 +18,37 @@ const command =
 const vulgarWord =
 	/(?:пизд|залуп)|^(?:бля(?:д|т|$)|муда[кч]|гандон|говн|сук(?:а|и|у|ой)$|(?:долбо|на|по|о|за|вы|под|про|разъ|отъ|до|у|съ|пере|при|объ)?(?:[её]б(?:$|а|у|и|[её]|н)|ху[йеёяю]))/u
 const clueChars = /^[\p{L}\p{M}0-9\p{Zs}\r\n.,!?;:…()«»"'’–—-]+$/u
+// Emoji may combine pictographs with modifiers, variation selectors, keycaps and ZWJ.
+const emoji =
+	/\p{Regional_Indicator}{2}|[0-9#*]\p{M}*\u20E3|\p{Extended_Pictographic}(?:\p{M}|\p{Emoji_Modifier})*(?:\u200D\p{Extended_Pictographic}(?:\p{M}|\p{Emoji_Modifier})*)*/gu
+const year = /^(?:1[5-9]\d{2}|20\d{2}|21\d{2})$/u
+const meaningfulClue = /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u
 const link = /[\p{L}\d-]+\.[a-zа-яё]{2,}|(?:https?|ftp|www|tg):/iu
+
+function isClueText(text: string) {
+	const rest = text.replace(emoji, "")
+	return rest ? clueChars.test(rest) : text.length > 0
+}
+
+function hasUnsafeDigits(text: string) {
+	return (text.match(/\d+/gu) ?? []).some(
+		(run) => run.length >= 4 && !(run.length === 4 && year.test(run)),
+	)
+}
 
 export function shouldHandleGuess(text: string): boolean {
 	if (
 		text.length > maxHintLength ||
-		!clueChars.test(text) ||
-		!/[\p{L}\d]/u.test(text) ||
-		/\d{4}/u.test(text) ||
+		!isClueText(text) ||
+		!meaningfulClue.test(text) ||
+		hasUnsafeDigits(text) ||
 		link.test(text)
 	)
 		return false
 	const words = text.toLowerCase().match(/\p{L}+/gu) ?? []
-	return !words.some((word) => sensitiveWord.test(word) || command.test(word))
+	return !words.some(
+		(word) => sensitiveWord.test(word) || command.test(word) || vulgarWord.test(word),
+	)
 }
 
 function isGuessWord(word: unknown): word is string {
@@ -43,6 +61,12 @@ function isGuessWord(word: unknown): word is string {
 		!command.test(word) &&
 		!vulgarWord.test(word)
 	)
+}
+
+function normalizeGuessWord(word: unknown): string | undefined {
+	if (typeof word !== "string") return
+	const normalized = word.toLocaleLowerCase("ru-RU")
+	return isGuessWord(normalized) ? normalized : undefined
 }
 
 function guessKey(word: string): string {
@@ -220,12 +244,14 @@ export function parseGuessDecision(
 		!("guesses" in result) ||
 		!Array.isArray(result.guesses) ||
 		result.guesses.length > maxGuesses ||
-		!result.guesses.every(isGuessWord)
+		!result.guesses.every((guess) => typeof guess === "string")
 	)
 		return []
-	const seen = new Set(Array.from(previous, guessKey))
+	const seen = new Set(Array.from(previous, (word) => guessKey(word.toLocaleLowerCase("ru-RU"))))
 	const guesses: string[] = []
-	for (const guess of result.guesses) {
+	for (const rawGuess of result.guesses as string[]) {
+		const guess = normalizeGuessWord(rawGuess)
+		if (!guess) continue
 		const key = guessKey(guess)
 		if (seen.has(key)) continue
 		seen.add(key)
@@ -253,7 +279,9 @@ export async function decideGuesses(
 ): Promise<string[]> {
 	const limit = guessLimit(count)
 	if (!limit || signal.aborted || !shouldHandleGuess(hint)) return []
-	const previousGuesses = Array.from(previous).filter(isGuessWord)
+	const previousGuesses = Array.from(previous, normalizeGuessWord).filter(
+		(word): word is string => word !== undefined,
+	)
 	const clueHistory = history
 		?.filter(shouldHandleGuess)
 		.slice(-maxClueHistory)

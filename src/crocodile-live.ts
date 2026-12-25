@@ -25,6 +25,7 @@ type Player = { id: string; name: string; at: number }
 type GameTurn = {
 	round: CrocodileRound
 	host?: string
+	hostName?: string
 	hints: { id: number; text: string }[]
 	players: Set<string>
 	playerGuesses: Map<number, string>
@@ -99,6 +100,7 @@ const resumeClue =
 const explicitPlay =
 	/^(?:юки[ ,]+)?(?:перебирай|(?:слова|варианты) перебирай|угадай|угадывай|попробуй угадать|повтори слово|стоп игра|хватит (?:перебирать|играть|угадывать)|не (?:угадывай|перебирай)|перестань играть)(?!\p{L})/iu
 const directedClue = /^(?:юки|yuki)[ ,!]+(?:угадай(?: слово)?|подсказка)[, :!]+(.+)$/isu
+const addressedHint = /^(?:юки|yuki)[ ,!]+(.+)$/isu
 function inFocus(turn: GameTurn, now: number) {
 	return turn.focusedAt !== undefined && now >= turn.focusedAt && now - turn.focusedAt < focusMs
 }
@@ -140,6 +142,12 @@ function plain(m: Api.Message, chatId: string, now: number) {
 		Math.abs(messageTime - now) <= 60_000
 	)
 }
+function fullName(user: Api.User) {
+	return [user.firstName, user.lastName]
+		.map((part) => part?.trim())
+		.filter((part): part is string => !!part)
+		.join(" ")
+}
 function gameName(a: string, b: string) {
 	const normalizeName = (value: string) =>
 		value
@@ -151,7 +159,7 @@ function gameName(a: string, b: string) {
 	if (!a || !b) return false
 	const actual = normalizeName(a)
 	const expected = normalizeName(b)
-	return actual === expected || actual.split(" ", 1)[0] === expected
+	return actual === expected || (!expected.includes(" ") && actual.split(" ", 1)[0] === expected)
 }
 export class LiveCrocodile {
 	private readonly rooms = new Map<string, Room>()
@@ -186,7 +194,12 @@ export class LiveCrocodile {
 		const old = r.turn
 		r.turn = undefined
 		r.offer = undefined
-		if (old?.host) r.previous = { id: old.host, name: old.round.explainer, at: this.now() }
+		if (old?.host)
+			r.previous = {
+				id: old.host,
+				name: old.hostName ?? old.round.explainer,
+				at: this.now(),
+			}
 		const round = this.game.getRound(chatId)
 		if (round) {
 			const player = [r.starter, r.previous].find(
@@ -197,6 +210,7 @@ export class LiveCrocodile {
 			r.turn = {
 				round,
 				host,
+				hostName: player && player.id === host ? player.name : round.explainer,
 				hints: [],
 				players: new Set(host ? [host] : []),
 				playerGuesses: new Map(),
@@ -275,7 +289,7 @@ export class LiveCrocodile {
 				m.id > r.boundary &&
 				!m.entities?.some((x) => x instanceof Api.MessageEntityBlockquote)
 			)
-				r.starter = { id: sender, name: m.sender.firstName ?? "", at: this.now() }
+				r.starter = { id: sender, name: fullName(m.sender), at: this.now() }
 			return !announced
 		}
 		if (leaderButtonRequest(text)) {
@@ -314,10 +328,13 @@ export class LiveCrocodile {
 		if (
 			!t.host &&
 			reply === t.round.startMessageId &&
-			gameName(m.sender.firstName ?? "", t.round.explainer)
-		)
+			gameName(fullName(m.sender), t.round.explainer)
+		) {
 			t.host = sender
+			t.hostName = fullName(m.sender)
+		}
 		const host = sender === t.host
+		if (host) t.hostName = fullName(m.sender)
 		const related =
 			reply === t.round.startMessageId ||
 			!!(
@@ -328,7 +345,18 @@ export class LiveCrocodile {
 		if (reply && !related && !(control && p.staff && (explicitPlay.test(text) || stop.test(text))))
 			return false
 		const directed = host ? directedClue.exec(text)?.[1]?.trim() : undefined
-		const clue = directed ?? text
+		const addressedText = !directed && host ? addressedHint.exec(text)?.[1]?.trim() : undefined
+		const addressedClue =
+			addressedText &&
+			!control &&
+			!isQuestion(addressedText) &&
+			!side.test(addressedText) &&
+			!(personal.test(addressedText) && !definition.test(addressedText)) &&
+			!unrelated.test(addressedText) &&
+			shouldHandleGuess(addressedText)
+				? addressedText
+				: undefined
+		const clue = directed ?? addressedClue ?? text
 		const explicitClue = host && (!!directed || resumeClue.test(text))
 		if (
 			!related &&
@@ -343,6 +371,7 @@ export class LiveCrocodile {
 		if (
 			!control &&
 			!explicitClue &&
+			!addressedClue &&
 			!side.test(text) &&
 			((personal.test(text) && !definition.test(text)) ||
 				(!related && m.mentioned) ||
@@ -355,8 +384,9 @@ export class LiveCrocodile {
 			}
 			return false
 		}
-		if (!host && !control) {
+		if (!host) {
 			if (
+				!control &&
 				!reply &&
 				!isQuestion(text) &&
 				/^[а-яё-]{3,40}(?: [а-яё-]{2,32})?$/iu.test(text) &&
@@ -373,7 +403,7 @@ export class LiveCrocodile {
 				if (t.players.size < 128) t.players.add(sender)
 				return true
 			}
-			return false
+			if (!control || !p.staff) return false
 		}
 		if (!host && !p.staff && !related && !t.players.has(sender)) return false
 		if (t.players.size < 128) t.players.add(sender)
@@ -386,7 +416,7 @@ export class LiveCrocodile {
 		if (!control && !shouldHandleGuess(clue)) return false
 		if (side.test(text)) return true
 		if (!p.selfId || t.host === p.selfId || !t.host) return false
-		if (!control && text.length < 3) return true
+		if (!control && text.length < 3 && !/\p{Extended_Pictographic}/u.test(text)) return true
 		const prior = reply ? t.attempts.get(reply) : undefined
 		const referred = prior ?? (reply ? t.playerGuesses.get(reply) : undefined)
 		const retry = repeat.test(text)

@@ -2361,14 +2361,14 @@ it("wakes a paced group reply on an intervening message and still quotes the rig
 	assert.deepEqual(quoted, [String(first)])
 	assert.deepEqual(topics, [12])
 })
-it("does not say what after a name correction to someone else's quoted line", async (t) => {
+it("does not swallow a юки message after a message about a person named Yui", async (t) => {
 	const { inbound, turns } = await start(t)
 	await inbound(20, "такой же как юи", { replyTo: { replyToMsgId: 90 } })
 	await inbound(20, "ой")
 	await inbound(20, "Юки")
 	assert.equal(
 		turns.some((turn) => turn.RawBody === "Юки"),
-		false,
+		true,
 	)
 	await inbound(20, "Юки?")
 	assert.equal(turns.at(-1)?.RawBody, "Юки?")

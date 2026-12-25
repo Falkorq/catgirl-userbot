@@ -56,8 +56,24 @@ export async function selectStickerRequest(
 			return sticker && allowed(sticker) ? [sticker] : []
 		})
 		const mood = emoji ? requestedEmotion(emoji) : undefined
-		if (mood)
-			return exact(selectExpression(checked, mood, recentDrawingIds(client), pick, preferredIds))
+		if (mood) {
+			const selected = selectExpression(checked, mood, recentDrawingIds(client), pick, preferredIds)
+			if (selected) return exact(selected)
+			// An explicitly requested set without reviewed drawings or keywords can
+			// still be filtered by its emoji when the mood has no keyword rules.
+			if (
+				!setName ||
+				supportsInstalledMood(mood) ||
+				checked.some((item) => drawingById.has(String(item.document.id)))
+			)
+				return
+			return selectInstalledSticker(checked, {
+				emoji,
+				preferredIds,
+				pickIndex: pick,
+				recentIds: new Set(recentDrawingIds(client)),
+			})
+		}
 		return selectInstalledSticker(checked, {
 			emoji,
 			pickIndex: pick,

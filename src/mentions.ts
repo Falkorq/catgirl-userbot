@@ -33,7 +33,13 @@ export function collectMentionPatterns(params: {
 	groupPatterns?: readonly string[]
 	identity?: MentionIdentity
 }): string[] {
-	const patterns = ["юки", ...params.configuredPatterns, ...(params.groupPatterns ?? [])]
+	const patterns = [
+		"юки",
+		"юкиии",
+		"yuki",
+		...params.configuredPatterns,
+		...(params.groupPatterns ?? []),
+	]
 	for (const name of params.identity?.names ?? []) patterns.push(name)
 	if (params.identity?.username) patterns.push(`@${params.identity.username}`)
 	return patterns
@@ -65,7 +71,7 @@ function visibleAddress(part: AddressPart): string {
 		value = value.slice(0, offset) + " ".repeat(length) + value.slice(offset + length)
 	}
 	return value.replace(
-		/^[ \t]*>[^\n]*|\x60{3}[\s\S]*?(?:\x60{3}|(?![\s\S]))|\x60[^\x60\n]*\x60|«[^»]*»|“[^”]*”|„[^“]*“|"[^"\n]*"|'[^'\n]*'|(?:https?:\/\/|tg:\/\/|t\.me\/|www\.)\S+|[\w.+-]+@[\w.-]+\.\w+/gimu,
+		/^[ \t]*>[^\n]*|\x60{3}[\s\S]*?(?:\x60{3}|(?![\s\S]))|\x60[^\x60\n]*\x60|«[^»]*»|“[^”]*”|„[^“]*“|"[^"\n]*"|(?<![\p{L}\p{N}_])'[^'\n]*'(?![\p{L}\p{N}_])|(?:https?:\/\/|tg:\/\/|t\.me\/|www\.)\S+|[\w.+-]+@[\w.-]+\.\w+/gimu,
 		(span) => " ".repeat(span.length),
 	)
 }
@@ -104,7 +110,7 @@ export function groupAddressText(parts: readonly AddressPart[]): string {
 	return parts
 		.map((part) =>
 			normalizeMentionText(visibleAddress(part)).replace(
-				/(?<![\p{L}\p{N}_@])(?:юки|yuki)(?![\p{L}\p{N}_])/giu,
+				/(?<![\p{L}\p{N}_@])(?:юкиии|юки|yuki)(?![\p{L}\p{N}_])/giu,
 				(name: string, at: number, text: string) => {
 					const tail = text.slice(at + name.length)
 					if (directAfter.test(tail)) return name
@@ -123,6 +129,8 @@ export function groupAddressText(parts: readonly AddressPart[]): string {
 						)
 					)
 						return " "
+					// "вопрос к Юки" is addressed to her, unlike "подошёл к Юки".
+					if (/(?:^|[^\p{L}])вопрос(?:ы|ов|ик)?\s+к\s+$/iu.test(head)) return name
 					return indirectBefore.test(text.slice(0, at)) || indirectAfter.test(tail) ? " " : name
 				},
 			),

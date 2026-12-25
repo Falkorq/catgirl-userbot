@@ -4,6 +4,7 @@ import { describe, it } from "node:test"
 import {
 	buildLocalMentionRegexes,
 	collectMentionPatterns,
+	groupAddressText,
 	matchesLocalMention,
 } from "../mentions.js"
 
@@ -11,6 +12,54 @@ describe("group mention patterns", () => {
 	it("matches the built-in persona name", () => {
 		assert.equal(matchesLocalMention("привет, юки!", ["юки"]), true)
 		assert.equal(matchesLocalMention("ЮКИ, ты тут?", ["юки"]), true)
+	})
+
+	it("recognizes the default English and stretched Russian name variants with word boundaries", () => {
+		const patterns = collectMentionPatterns({ configuredPatterns: [] })
+		for (const text of ["юки", "юкиии", "Yuki", "yuki, ты тут?", "привет юкиии!"])
+			assert.equal(matchesLocalMention(text, patterns), true, text)
+		for (const text of ["Yukiko", "yukihira", "myuki", "yuki_demo", "@yukiko", "юкии", "клюки"])
+			assert.equal(matchesLocalMention(text, patterns), false, text)
+		assert.equal(groupAddressText([{ message: "Yuki, help" }]), "yuki, help")
+		assert.equal(groupAddressText([{ message: "юкиии, ты тут?" }]), "юкиии, ты тут?")
+	})
+
+	it("keeps an English apostrophe while still masking quoted spans", () => {
+		const text = "I don't know, 'quote' later"
+		const visible = groupAddressText([{ message: text }])
+		assert.match(visible, /i don't know, /u)
+		assert.doesNotMatch(visible, /quote/u)
+		assert.equal(visible.length, text.length)
+		const withName = groupAddressText([{ message: "I don't know, 'Yuki' later" }])
+		assert.match(withName, /don't/u)
+		assert.doesNotMatch(withName, /yuki/u)
+		assert.equal(
+			matchesLocalMention(withName, collectMentionPatterns({ configuredPatterns: [] })),
+			false,
+		)
+		assert.equal(groupAddressText([{ message: "'Yuki' ping" }]).trim(), "ping")
+	})
+
+	it("keeps an explicit question to Yuki while suppressing third-person references", () => {
+		const patterns = collectMentionPatterns({ configuredPatterns: [] })
+		for (const text of ["вопрос к Юки", "у меня вопрос к Юки", "вопросик к юки?"]) {
+			const visible = groupAddressText([{ message: text }])
+			assert.match(visible, /юки/u, text)
+			assert.equal(matchesLocalMention(visible, patterns), true, text)
+		}
+		for (const text of [
+			"а юки еще не на сервере?",
+			"это пост Юки про котов",
+			"куратор, спроси у юки",
+			"он про юки?",
+			"что там у Yuki",
+			"скажи юки спасибо",
+		])
+			assert.equal(
+				matchesLocalMention(groupAddressText([{ message: text }]), patterns),
+				false,
+				text,
+			)
 	})
 
 	it("does not match a substring inside another word", () => {

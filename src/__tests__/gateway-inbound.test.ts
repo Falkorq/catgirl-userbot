@@ -141,17 +141,17 @@ it("recovers only missed requests, then keeps mentions and replies ahead of live
 		await until(async () => (await loadCatchUpState(store)).cursors.get(group) === 104)
 		assert.deepEqual(historyReads, [97])
 		assert.ok(
-			!turns.some((turn) => turn.MessageSid === "100"),
-			"a recovered name correction is not a new mention",
+			turns.some((turn) => turn.MessageSid === "100"),
+			"a recovered message ending in юи is not a юки typo correction",
 		)
 		assert.deepEqual(
 			turns.map((t) => t.MessageSid),
-			["102"],
+			["100", "102"],
 		)
 		assert.ok(receive)
 		await receive({ message: message(102, 7, "Юки, где список?") })
 		await receive({ message: message(105, 9, "Юки, первый вопрос") })
-		await until(() => turns.length === 2)
+		await until(() => turns.length === 3)
 		const request = `Юки, ${"важная деталь ".repeat(30)}\nдай именно 15 вариантов`
 		await receive({ message: message(106, 7, request) })
 		await receive({ message: message(107, 8, "продолжай", { replyTo: { replyToMsgId: 90 } }) })
@@ -159,17 +159,17 @@ it("recovers only missed requests, then keeps mentions and replies ahead of live
 		await receive({ message: message(109, 5, "ок") })
 		await until(async () => (await loadCatchUpState(store)).recent.get(group)?.has(108) === true)
 		gate.resolve()
-		await until(() => turns.length === 5)
+		await until(() => turns.length === 6)
 		assert.deepEqual(
 			turns.map((t) => t.MessageSid),
-			["102", "105", "106", "107", "109"],
+			["100", "102", "105", "106", "107", "109"],
 		)
-		assert.equal(turns[2].RawBody, request)
-		assert.equal(turns[2].CommandBody, request)
-		assert.ok(String(turns[2].BodyForAgent).endsWith(request))
-		assert.equal(turns[3].WasMentioned, true)
-		assert.equal(turns[3].ReplyToBody, "уточни")
-		assert.equal(turns[4].WasMentioned, false)
+		assert.equal(turns[3].RawBody, request)
+		assert.equal(turns[3].CommandBody, request)
+		assert.ok(String(turns[3].BodyForAgent).endsWith(request))
+		assert.equal(turns[4].WasMentioned, true)
+		assert.equal(turns[4].ReplyToBody, "уточни")
+		assert.equal(turns[5].WasMentioned, false)
 		assert.equal(errors.length, 0, errors.join("\n"))
 		await until(async () => (await loadCatchUpState(store)).recent.get(group)?.has(109) === true)
 		assert.ok(connection)

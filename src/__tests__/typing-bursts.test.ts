@@ -214,7 +214,7 @@ describe("typing bursts", () => {
 		] as const) {
 			const corrected = createNameCorrectionTracker()
 			assert.equal(
-				corrected("chat", "a", message("как юи", { replyTo: { replyToMsgId: 15 } }), 0),
+				corrected("chat", "a", message("как юик", { replyTo: { replyToMsgId: 15 } }), 0),
 				false,
 			)
 			assert.equal(corrected("chat", "a", message("ой"), 1300), false)
@@ -223,6 +223,23 @@ describe("typing bursts", () => {
 		const fresh = createNameCorrectionTracker()
 		fresh("chat", "a", message("ой"), 0)
 		assert.equal(fresh("chat", "a", message("Юки"), 2000), false)
+	})
+	it("treats a message ending in юи or yui as another name, not a юки typo", () => {
+		for (const text of ["как юи", "как юи.", "привет, yui", "спроси у yui!", "напиши юи"]) {
+			const corrected = createNameCorrectionTracker()
+			assert.equal(corrected("chat", "a", message(text), 0), false, text)
+			assert.equal(corrected("chat", "a", message("ой"), 1300), false, text)
+			assert.equal(corrected("chat", "a", message("юки"), 5000), false, text)
+		}
+	})
+	it("keeps tracking юик, юкии and explicit asterisk corrections", () => {
+		for (const typo of ["как юик", "как юкии"]) {
+			for (const fix of ["*юки", "юки*"]) {
+				const corrected = createNameCorrectionTracker()
+				assert.equal(corrected("chat", "a", message(typo), 0), false, typo)
+				assert.equal(corrected("chat", "a", message(fix), 3000), true, `${typo} -> ${fix}`)
+			}
+		}
 	})
 	it("does not merge a recovered opt-out into another sentence", () => {
 		const rows = [

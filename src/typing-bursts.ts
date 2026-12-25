@@ -50,7 +50,7 @@ export function createNameCorrectionTracker() {
 			)
 				return true
 		}
-		if (/\p{L}.*\s(?:юи|юик|юкии|yui)[.!…]*$/iu.test(text)) {
+		if (/\p{L}.*\s(?:юик|юкии)[.!…]*$/iu.test(text)) {
 			recent.set(topic, { sender, at, hesitated: false })
 			if (recent.size > 128) recent.delete(recent.keys().next().value!)
 		}

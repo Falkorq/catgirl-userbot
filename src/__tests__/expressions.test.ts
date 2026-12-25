@@ -13,6 +13,7 @@ import {
 	resolveExpressionPeer,
 	selectExpression,
 	signatureSticker,
+	suitablePair,
 } from "../expressions.js"
 import { peerCache } from "../peer-cache.js"
 import type { StickerPreferences } from "../sticker-preferences.js"
@@ -364,6 +365,128 @@ it("cancels the second bubble on a new message or a permission change during the
 	assert.deepEqual(sent, [])
 })
 
+it("blocks whole distress words without matching them inside unrelated words", () => {
+	assert.equal(suitablePair("У меня победа!", "Ура!"), true)
+	assert.equal(suitablePair("большое спасибо", "Пожалуйста!", true), true)
+	for (const input of ["у меня сгорел пирог", "умеренный темп", "всё неплохо"])
+		assert.equal(suitablePair(input, "ахах"), true, input)
+	for (const [input, answer] of [
+		["у меня беда", "ой"],
+		["у меня беды", "ой"],
+		["мне больно", "ой"],
+		["у меня болит голова", "ой"],
+		["мой кот в больнице", "ой"],
+		["у меня горе", "ой"],
+		["у него умер кот", "ой"],
+		["всё плохо", "ой"],
+		["мне плохо", "ой"],
+	] as const)
+		assert.equal(suitablePair(input, answer), false, input)
+})
+it("recognizes the reversed thanks phrase as a thanks expression", () => {
+	assert.equal(classifyExpression("большое спасибо"), "thanks")
+	assert.equal(classifyExpression("огромное спасибо!"), "thanks")
+})
+it("allows tone checks every fifteen seconds up to two hundred a day", async (t) => {
+	const { p } = fixture(t, "я сегодня видел странный сон")
+	let now = 0
+	let calls = 0
+	const x = createExpressions(
+		() => now,
+		undefined,
+		() => 0,
+		async () => {},
+	)
+	const request = {
+		...p,
+		input: p.message.message,
+		answer: "интересный конечно сон",
+		receipt: 74,
+		decide: async () => {
+			calls++
+			return undefined
+		},
+	}
+	assert.equal(await x.afterText(request), "skip")
+	assert.equal(calls, 1)
+	now = 14_999
+	assert.equal(await x.afterText(request), "skip")
+	assert.equal(calls, 1)
+	now = 15_000
+	assert.equal(await x.afterText(request), "skip")
+	assert.equal(calls, 2)
+	calls = 0
+	for (let i = 0; i < 198; i++) {
+		now = 30_000 + i * 15_000
+		assert.equal(await x.afterText(request), "skip")
+	}
+	assert.equal(calls, 198)
+	now = 30_000 + 198 * 15_000
+	assert.equal(await x.afterText(request), "skip")
+	assert.equal(calls, 198)
+	now += 86_400_000
+	assert.equal(await x.afterText(request), "skip")
+	assert.equal(calls, 199)
+})
+it("shortens post-text sticker cooldowns to 90 seconds in DMs and 180 seconds in groups", async (t) => {
+	const direct = fixture(t, "кот смешной")
+	direct.calls.packs = [sticker(10, "😂"), sticker(11, "🤣")]
+	let now = 0
+	const directX = createExpressions(
+		() => now,
+		undefined,
+		() => 0,
+		async () => {},
+	)
+	const directRequest = {
+		...direct.p,
+		input: direct.p.message.message,
+		answer: "ахах он еще и лапой машет",
+		receipt: 74,
+	}
+	assert.equal(await directX.afterText(directRequest), "sticker")
+	for (let i = 0; i < 4; i++) assert.equal(await directX.afterText(directRequest), "skip")
+	now = 89_999
+	assert.equal(await directX.afterText(directRequest), "skip")
+	now = 90_000
+	assert.equal(await directX.afterText(directRequest), "sticker")
+	assert.equal(direct.sent.length, 2)
+
+	const group = fixture(t, "кот смешной")
+	group.calls.packs = [sticker(12, "😂"), sticker(13, "🤣")]
+	const chatId = "-100700"
+	peerCache.setForChat(
+		group.p.accountId,
+		chatId,
+		new Api.InputPeerChannel({ channelId: bigInt(700), accessHash: bigInt.one }),
+	)
+	const groupP = {
+		...group.p,
+		chatId,
+		senderId: "42",
+		message: { id: 73, chatId, senderId: "42", message: "кот смешной" } as unknown as Api.Message,
+	}
+	const groupRequest = {
+		...groupP,
+		input: "кот смешной",
+		answer: "ахах он еще и лапой машет",
+		receipt: 74,
+	}
+	now = 0
+	const groupX = createExpressions(
+		() => now,
+		undefined,
+		() => 0,
+		async () => {},
+	)
+	assert.equal(await groupX.afterText(groupRequest), "sticker")
+	for (let i = 0; i < 4; i++) assert.equal(await groupX.afterText(groupRequest), "skip")
+	now = 179_999
+	assert.equal(await groupX.afterText(groupRequest), "skip")
+	now = 180_000
+	assert.equal(await groupX.afterText(groupRequest), "sticker")
+	assert.equal(group.sent.length, 2)
+})
 it("never retries an uncertain second bubble or falls back to a reaction", async (t) => {
 	const { p, sent, calls } = fixture(t, "смешной кот")
 	calls.packs = [sticker(10, "😂"), sticker(11, "🤣")]

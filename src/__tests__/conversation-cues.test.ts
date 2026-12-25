@@ -55,6 +55,40 @@ it("keeps a brief clarification tied to the current session and passes explicit 
 		assert.equal(ambiguousFollowupPrompt(text), undefined, text)
 })
 
+it("normalizes ё when comparing delivered words", () => {
+	assert.equal(cueHash("о чём?"), cueHash("о чем?"))
+	assert.equal(cueHash("О ЧЁМ?"), cueHash("о чем?"))
+	assert.equal(cueHash("о чём"), cueHash("о чем"))
+	assert.notEqual(cueHash("о чём?"), cueHash("о том?"))
+})
+
+it("does not treat ordinary greetings and acknowledgements as playful echoes", () => {
+	for (const phrase of [
+		"привет",
+		"Привет!",
+		"да",
+		"Да)",
+		"ок",
+		"ОК!",
+		"спасибо",
+		"Спасибо!",
+		"окей",
+		"хорошо",
+	]) {
+		const cues = createConversationCues()
+		cues.rememberAnswer(person, receipt(phrase, 10))
+		assert.equal(cues.observeEcho(person, phrase, { incoming: 11 }), "none", phrase)
+		assert.equal(cues.observeEcho(person, phrase, { incoming: 12 }), "none", phrase)
+	}
+	const cues = createConversationCues()
+	cues.rememberAnswer(person, receipt("привет", 10))
+	assert.equal(cues.observeEcho(person, "привет", { incoming: 11 }), "none")
+	cues.rememberAnswer(person, receipt("и я тут", 12, 11))
+	assert.equal(cues.observeEcho(person, "и я тут", { incoming: 13 }), "playful")
+	assert.equal(cues.observeEcho(person, "и я тут", { incoming: 14 }), "quiet")
+	assert.equal(cues.observeEcho(other, "и я тут", { incoming: 15 }), "playful")
+})
+
 it("lets one playful copy through and stops the next copy of the newly delivered answer", () => {
 	const cues = createConversationCues()
 	cues.rememberAnswer(person, receipt("тут я", 10))

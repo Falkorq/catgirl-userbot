@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { briefFeedback, createToneContext, toneGuidance } from "../conversation-tone.js"
+import {
+	briefFeedback,
+	createToneContext,
+	seriousPair,
+	toneGuidance,
+} from "../conversation-tone.js"
 import { stickerIntent, suitablePair } from "../expressions.js"
 import { createTurnFreshness } from "../turn-freshness.js"
 
@@ -39,6 +44,44 @@ it("keeps dark dilemmas and supportive replies out of decorative stickers, leavi
 	assert.ok(suitablePair("я всё", "а я ещё нет", true))
 	assert.ok(suitablePair("когда переедешь в новую квартиру", "в субботу", true))
 	assert.equal(toneGuidance("мне понравился фильм", false), undefined)
+})
+
+it("does not treat a word containing a death-verb stem as a trolley problem", () => {
+	assert.equal(seriousPair("кто задавал этот вопрос", ""), false)
+	assert.equal(toneGuidance("кто задавал этот вопрос", false), undefined)
+	for (const text of [
+		"кого переехать",
+		"кто умрёт",
+		"кто умрет",
+		"кем ты пожертвуешь",
+		"дилемма вагонетки",
+	])
+		assert.equal(seriousPair(text, ""), true, text)
+	assert.match(toneGuidance("кто умрёт", false) ?? "", /дилемм/u)
+})
+
+it("does not keep a grief pause for laughter idioms, while real distress still counts", () => {
+	for (const text of [
+		"плачу со смеху",
+		"плачу от смеха",
+		"я плачу со смеху",
+		"я плачу от смеха",
+		"умираю со смеху",
+		"я умираю со смеху",
+		"я реву со смеху",
+	])
+		assert.equal(seriousPair(text, ""), false, text)
+	for (const text of ["я плачу", "мне плохо"]) assert.equal(seriousPair(text, ""), true, text)
+	const t = 1_000
+	const f = createToneContext(() => t)
+	let id = 10
+	for (const text of ["я плачу со смеху", "плачу от смеха", "я умираю со смеху"]) {
+		f.observe("chat/1", "7", id, text)
+		assert.equal(f.active("chat/1", "7", id), false, text)
+		id += 1
+	}
+	f.observe("chat/1", "7", id, "я плачу")
+	assert.equal(f.active("chat/1", "7", id), true)
 })
 
 it("drops a stale response to bare feedback only after a real clarification on that reply", () => {

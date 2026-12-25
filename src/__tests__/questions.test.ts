@@ -82,6 +82,77 @@ describe("chat questions", () => {
 			assert.equal(isQuestion(text), false, text)
 	})
 
+	it("ignores links and code spans without blanking an otherwise valid question", () => {
+		for (const text of [
+			"Смотри https://example.com/page?x=1 — тебе нравится?",
+			"https://example.com/page?x=1 — тебе нравится?",
+			"Скажи, что делает `git status`?",
+			"Скажи, что делает `git status`",
+			"Скажи, что делает\n```\ngit status\n```",
+			"Как дела?\n```\ncode\n```",
+			"```\ncode\n```\nкак дела?",
+		])
+			assert.equal(isQuestion(text), true, text)
+		for (const text of [
+			"https://example.com/page?x=1",
+			"`git status`",
+			"`git status`?",
+			"```\ngit status\n```",
+			"```\nкак дела?\n```",
+			"где ссылка https://example.org/?",
+		])
+			assert.equal(isQuestion(text), false, text)
+	})
+
+	it("recognizes the particle ли in short questions without treating it as part of a word", () => {
+		for (const text of ["можешь ли ты помочь", "будешь ли чай", "знаешь ли ты", "есть ли тут кто"])
+			assert.equal(isQuestion(text), true, text)
+		for (const text of [
+			"если хочешь",
+			"они были вчера",
+			"вряд ли получится",
+			"у меня лишний билет",
+			"маленький кот",
+			"недели две",
+		])
+			assert.equal(isQuestion(text), false, text)
+	})
+
+	it("recognizes short English questions without matching words that merely start with them", () => {
+		for (const text of [
+			"what is this",
+			"how are you",
+			"why not",
+			"where is it",
+			"when does it start",
+			"who are you",
+			"What is this?",
+		])
+			assert.equal(isQuestion(text), true, text)
+		for (const text of [
+			"whatever you want",
+			"somehow it works",
+			"whoever did it",
+			"however you like",
+			"somehow",
+		])
+			assert.equal(isQuestion(text), false, text)
+	})
+
+	it("treats statements like 'мне может помочь кофе' as statements, keeping help requests", () => {
+		for (const text of ["мне может помочь кофе", "может помочь кофе", "он может помочь"])
+			assert.equal(isQuestion(text), false, text)
+		for (const text of [
+			"можешь помочь?",
+			"можете помочь",
+			"можешь помочь",
+			"мне можешь помочь",
+			"может кто-нибудь помочь",
+			"кто-нибудь может помочь",
+		])
+			assert.equal(isQuestion(text), true, text)
+	})
+
 	it("distinguishes a clarification from a new request for time", () => {
 		for (const text of [
 			"в какое время",

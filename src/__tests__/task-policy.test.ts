@@ -59,6 +59,28 @@ it("declines the original summary, its percentage follow-up and a second author'
 	assert.equal(declinesTask(personal, "помоги, мне сейчас плохо"), false)
 })
 
+it("keeps small talk and story context about counts out of excessive-request refusal", () => {
+	for (const text of [
+		"скажи, как дела?",
+		"скажи как дела",
+		"скажи, как твои дела",
+		"5 раз пробовал",
+		"я 5 раз пробовал",
+		"книга на 600 страниц",
+		"у меня книга на 600 страниц",
+	]) {
+		assert.deepEqual(classifyTask(text), { task: false, bulk: false }, text)
+		assert.equal(declinesTask(member, text), false, text)
+		assert.equal(declinesTask(personal, text), false, text)
+	}
+	for (const text of ["расскажи про книгу на 600 страниц", "скажи, я 5 раз пробовал"]) {
+		assert.equal(classifyTask(text).bulk, false, text)
+		assert.equal(declinesTask(member, text), false, text)
+	}
+	for (const text of ["сделай 5 раз", "напиши книгу на 600 страниц", "отправь 600 сообщений"])
+		assert.equal(declinesTask(member, text), true, text)
+})
+
 it("recognizes deliberate floods, repeated output and attempts to turn chat into a command console", () => {
 	for (const text of [
 		"юки спамь стикерами",

@@ -59,10 +59,27 @@ export function cueHash(text: string): string {
 	const value = text
 		.normalize("NFKC")
 		.toLowerCase()
+		.replace(/ё/g, "е")
 		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
 		.trim()
 		.replace(/[.!… ]+$/u, "")
 	return value ? hash(value) : ""
+}
+
+const ordinaryEchoWord =
+	/^(?:привет|приветик|приветствую|здравствуй|здравствуйте|здарова|хай|доброе|добрый|утро|день|вечер|ночи|всем|как|дела|делишки|жизнь|настроение|твои|у|тебя|да|ага|угу|ок|окей|окэй|хорошо|ладно|спасибо|спс|благодарю|большое|огромное|тебе|вам|и|а|ну|понял|поняла|понятно|ясно|принял|приняла|согласен|согласна|конечно|нет|не|за|что|пожалуйста|hi|hello|hey|ok|okay|yes|yeah|yep|no|nope|thanks|thank|you|thx|sure|alright|cool)$/iu
+
+/** Ordinary short greetings and acknowledgements are not playful mimicry. */
+function ordinaryEcho(text: string): boolean {
+	const words = text
+		.normalize("NFKC")
+		.toLowerCase()
+		.replace(/ё/g, "е")
+		.replace(/[^\p{L}\p{N}]+/gu, " ")
+		.trim()
+		.split(" ")
+		.filter(Boolean)
+	return words.length > 0 && words.length <= 4 && words.every((word) => ordinaryEchoWord.test(word))
 }
 
 const request =
@@ -141,7 +158,8 @@ export function createConversationCues(now = Date.now) {
 			/[?？]|^\s*[>/«“"]/u.test(text) ||
 			isQuestion(text) ||
 			request.test(text.trim()) ||
-			cueHash(text) !== room.answerHash
+			cueHash(text) !== room.answerHash ||
+			ordinaryEcho(text)
 		) {
 			room.echoes.delete(speaker)
 			return "none"

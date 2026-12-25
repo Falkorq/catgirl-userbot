@@ -26,22 +26,45 @@ const OWNER_ONLY_GROUP_COMMANDS = new Set([
 	"acp",
 	"activation",
 	"allowlist",
+	"approve",
+	"bash",
+	"commands",
+	"compact",
 	"config",
+	"context",
 	"debug",
 	"diagnostics",
+	"elevated",
 	"export",
 	"export-session",
 	"export-trajectory",
 	"learn",
 	"loop",
 	"mcp",
+	"model",
+	"models",
+	"new",
 	"plugin",
 	"plugins",
+	"reasoning",
+	"reset",
 	"restart",
 	"send",
+	"session",
+	"sessions",
+	"skill",
+	"skills",
 	"status",
+	"stop",
+	"subagents",
+	"think",
+	"thinking",
 	"trajectory",
+	"tts",
 	"update",
+	"usage",
+	"verbose",
+	"whoami",
 ])
 
 /** The host can remove a leading address before interpreting a command. */
@@ -111,7 +134,8 @@ export interface ParseGroupModerationCommandParams {
 	replySenderId?: string
 }
 
-const MAX_MUTE_SECONDS = 366 * 24 * 60 * 60
+const MIN_MUTE_SECONDS = 30
+const MAX_MUTE_SECONDS = 365 * 24 * 60 * 60
 const DURATION_PATTERN = /^(\d+)([smhdсчмд])$/iu
 const DURATION_LIKE_PATTERN = /^\d+[\p{L}]+$/u
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{2,64}$/
@@ -194,7 +218,8 @@ export function parseDurationSeconds(token: string): number | null {
 						: 0
 	if (multiplier === 0) return null
 	const seconds = amount * multiplier
-	if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > MAX_MUTE_SECONDS) return null
+	if (!Number.isSafeInteger(seconds) || seconds < MIN_MUTE_SECONDS || seconds > MAX_MUTE_SECONDS)
+		return null
 	return seconds
 }
 
@@ -249,6 +274,10 @@ function parseArgs(
 	const reasonTokens: string[] = []
 
 	for (const token of tokens) {
+		if (reasonTokens.length > 0 && options.allowReason) {
+			reasonTokens.push(token)
+			continue
+		}
 		if (options.allowExplicitTarget && token.startsWith("@")) {
 			const target = parseTargetToken(token)
 			if (!target.ok) return { error: target.message }

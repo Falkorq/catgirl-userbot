@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { readFile, stat } from "node:fs/promises"
+import { join } from "node:path"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
+import { writeJsonAtomic } from "./atomic-write.js"
 import {
 	chatIdsMatch,
 	getGroupConfig,
@@ -388,10 +389,7 @@ export async function loadModerationStore(
 }
 
 export async function saveModerationStore(path: string, store: ModerationStore): Promise<void> {
-	await mkdir(dirname(path), { recursive: true })
-	const tempPath = `${path}.tmp`
-	await writeFile(tempPath, `${JSON.stringify(store, null, 2)}\n`, "utf8")
-	await rename(tempPath, path)
+	await writeJsonAtomic(path, store, { spaces: 2, trailingNewline: true })
 }
 
 const moderationStoreQueues = new Map<string, Promise<void>>()
@@ -421,7 +419,18 @@ export async function updateModerationStore<T>(
 	mutate: (store: ModerationStore) => { store: ModerationStore; result: T },
 ): Promise<T> {
 	return await withModerationStoreLock(path, async () => {
-		const current = await loadModerationStore(path, now)
+		let loadError: unknown
+		const current = await loadModerationStore(path, now, (error) => {
+			loadError = error
+		})
+		if (loadError !== undefined) {
+			const info = await stat(path).catch(() => undefined)
+			if (info && info.size > 0) {
+				throw new Error(`Refusing to overwrite unreadable moderation store: ${path}`, {
+					cause: loadError,
+				})
+			}
+		}
 		const outcome = mutate(current)
 		const finalized = normalizeModerationStore(
 			{ ...outcome.store, updatedAt: now.toISOString() },
@@ -646,8 +655,9 @@ export function normalizeModerationActionName(action: string): string {
 	let key = action.trim().toLowerCase()
 	if (key.startsWith("telegram-")) key = key.slice("telegram-".length)
 	if (key.startsWith("telegram_")) key = key.slice("telegram_".length)
-	if (key === "warn-user" || key === "warn_user") return "warn"
-	if (key === "unwarn" || key === "clear-warns" || key === "clear_warns") return "clear-warn"
+	key = key.replace(/_/gu, "-")
+	if (key === "warn-user") return "warn"
+	if (key === "unwarn" || key === "clear-warns") return "clear-warn"
 	return key
 }
 

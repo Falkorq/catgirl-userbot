@@ -236,6 +236,10 @@
             },
             "automatic": {
               "type": "boolean"
+            },
+            "prompt": {
+              "type": "string",
+              "maxLength": 400
             }
           }
         }
@@ -471,6 +475,10 @@
                 },
                 "automatic": {
                   "type": "boolean"
+                },
+                "prompt": {
+                  "type": "string",
+                  "maxLength": 400
                 }
               }
             }

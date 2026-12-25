@@ -44,7 +44,7 @@ it("uses one isolated text-only call with no model override, tools, account acti
 	}
 	const result = await go(async (req) => {
 		calls++
-		assert.equal(req.agentId, undefined)
+		assert.equal(req.agentId, "userbot")
 		assert.equal(req.model, undefined)
 		assert.equal(req.execution, undefined)
 		assert.equal(req.messages.length, 1)
@@ -140,9 +140,9 @@ it("uses an unobtrusive symbol only when there is no readable caption or picture
 })
 it("does not deliver late data, unexpected providers or a second invalid completion", async () => {
 	for (const patch of [
-		{ provider: "other" },
+		{ provider: "" },
 		{ agentId: "wrong" },
-		{ model: "untrusted" },
+		{ model: "" },
 		{ execution: { mode: "isolated-agent-runtime", owner: { kind: "cli", id: "x" } } } as const,
 		{ stopReason: "aborted" } as const,
 	]) {

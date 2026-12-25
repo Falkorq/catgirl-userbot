@@ -25,10 +25,10 @@ const prompt = [
 
 export function toneEligible(answer: string, expressive = false) {
 	return (
-		answer.length <= 100 &&
+		answer.length <= 160 &&
 		answer.trim().split(/\s+/u).length >= (expressive ? 2 : 3) &&
 		safeMemoryDetail(answer) &&
-		!/[\d\p{Lu}@<>/]|(?:сделала|проверила|напомню|поняла|сорри|прости|извини|к сожалению|лс|ссылк|обеща|настро|бот|нейросет|токен|модел|скину|памят|роль|опас|канал|сервис|стоит|цена|сервер|тариф|сейчас не|не могу|не буду|нельзя|плохо|несмешно|не смешно|обман|разочар|секс|обним|поцел|флирт|люблю тебя)/u.test(
+		!/[@<>/]|\d{5,}|(?:сделала|проверила|напомню|поняла|сорри|прости|извини|к сожалению|передай|поставила|часов|номер|лс|ссылк|обеща|настро|бот|нейросет|токен|модел|скину|памят|роль|опас|канал|сервис|стоит|цена|сервер|тариф|сейчас не|не могу|не буду|нельзя|плохо|несмешно|не смешно|обман|разочар|секс|обним|поцел|флирт|люблю тебя)/iu.test(
 			answer,
 		)
 	)
@@ -60,8 +60,8 @@ export async function chooseStickerTone(
 			signal.aborted ||
 			result.agentId !== "userbot" ||
 			result.execution.mode !== "direct-provider" ||
-			result.provider !== "opencode-go" ||
-			result.model !== "deepseek-v4.1-flash" ||
+			!result.provider ||
+			!result.model ||
 			result.stopReason !== "stop"
 		)
 			return

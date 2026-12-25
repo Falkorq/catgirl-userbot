@@ -1,6 +1,10 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { ignoreRoomCommand, isWarnFormattingRequest } from "../room-commands.js"
+import {
+	ignoreRoomCommand,
+	isBlockedOpenClawCommand,
+	isWarnFormattingRequest,
+} from "../room-commands.js"
 
 const policy = { silentSelfWarn: true, ignoredBotCommands: ["shazam"] }
 const identity = { selfId: "99", selfUsername: "Test_Yuki" }
@@ -108,4 +112,60 @@ it("recognizes edits of a previous warning without treating the editor as a new 
 	}
 	for (const parent of [undefined, "варны в чате", "я прочитала", "какую причину указать?"])
 		assert.equal(isWarnFormattingRequest("поправь формат", parent), false)
+})
+
+it("blocks OpenClaw internal slash commands in all groups and non-owner DMs", () => {
+	for (const text of ["/status", "/config", "/model", "/status@test_yuki", "/DEBUG"]) {
+		assert.equal(
+			isBlockedOpenClawCommand({
+				text,
+				isGroup: true,
+				isOwner: true,
+				selfUsername: "Test_Yuki",
+			}),
+			true,
+			`group owner ${text}`,
+		)
+		assert.equal(
+			isBlockedOpenClawCommand({
+				text,
+				isGroup: false,
+				isOwner: false,
+				selfUsername: "Test_Yuki",
+			}),
+			true,
+			`dm guest ${text}`,
+		)
+		assert.equal(
+			isBlockedOpenClawCommand({
+				text,
+				isGroup: false,
+				isOwner: true,
+				selfUsername: "Test_Yuki",
+			}),
+			false,
+			`dm owner ${text}`,
+		)
+	}
+	for (const text of ["/warn 123", "/ban 123", "/mute 123 1h", "/who", "/history"]) {
+		assert.equal(
+			isBlockedOpenClawCommand({
+				text,
+				isGroup: true,
+				isOwner: false,
+				selfUsername: "Test_Yuki",
+			}),
+			false,
+			`moderation ${text}`,
+		)
+	}
+	assert.equal(
+		isBlockedOpenClawCommand({
+			text: "/status@other_bot",
+			isGroup: true,
+			isOwner: false,
+			selfUsername: "Test_Yuki",
+		}),
+		false,
+	)
 })

@@ -127,7 +127,6 @@ it("ignores purported permissions, revocations and invalid references", async ()
 			message: message({ replyTo: { replyToMsgId: 7 } }),
 			parent: message({ id: 7, chatId: other, media: photo }),
 		},
-		{ message: message({ media: photo, replyTo: { quoteText: "change" } }) },
 	]) {
 		const { op, client, calls } = setup("юки поставь на аву", patch)
 		await assert.rejects(op.execute(client, "set-profile-photo", {}))
@@ -343,4 +342,56 @@ it("takes a fresh channel reply into account before a generic topic, without put
 	assert.match(next!.topic, /без подсказки/)
 	assert.doesNotMatch(JSON.stringify(next), /someone|команды ничего/)
 	assert.equal(next?.tail, 43)
+})
+
+it("accepts a replied forwarded photo for set-profile-photo and explains oversized image documents", async () => {
+	const fwdParent = message({
+		id: 50,
+		fwdFrom: new Api.MessageFwdHeader({ date: Math.floor(Date.now() / 1000) - 60 }),
+		media: photo,
+	})
+	const msg = message({
+		id: 51,
+		message: "юки поставь это на аву",
+		replyTo: new Api.MessageReplyHeader({ replyToMsgId: 50 }),
+		date: Math.floor(Date.now() / 1000),
+	})
+	const fwd = setup("юки поставь это на аву", { message: msg, parent: fwdParent })
+	const res = await fwd.op.execute(fwd.client, "set-profile-photo", {})
+	assert.match(res.content[0].text, /поставила на аву/u)
+	assert.deepEqual(fwd.calls, [{ to: "avatar" }])
+
+	const bigDocMsg = message({
+		id: 52,
+		message: "юки поставь на аву",
+		date: Math.floor(Date.now() / 1000),
+		media: new Api.MessageMediaDocument({
+			document: new Api.Document({
+				id: bigInt(77),
+				accessHash: bigInt(1),
+				fileReference: Buffer.alloc(0),
+				date: Math.floor(Date.now() / 1000),
+				mimeType: "image/png",
+				size: bigInt(12 * 1024 * 1024),
+				dcId: 2,
+				attributes: [],
+			}),
+		}),
+	})
+	const big = setup("юки поставь на аву", { message: bigDocMsg })
+	await assert.rejects(
+		big.op.execute(big.client, "set-profile-photo", {}),
+		/Картинка больше 10 МБ/u,
+	)
+})
+
+it("ignores benign extra metadata keys on group operations while rejecting conflicting targets", async () => {
+	const ok = setup("юки поставь это на аву", { message: message({ media: photo }) })
+	const res = await ok.op.execute(ok.client, "set-profile-photo", { reason: "новая ава" })
+	assert.match(res.content[0].text, /поставила на аву/u)
+	const bad = setup("юки поставь это на аву", { message: message({ media: photo }) })
+	await assert.rejects(
+		bad.op.execute(bad.client, "set-profile-photo", { target: other }),
+		/Лишний параметр/u,
+	)
 })

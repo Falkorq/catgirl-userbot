@@ -174,7 +174,7 @@ async function start(
 	}
 	const chat = direct ? "7" : (discussion?.chatId ?? group)
 	const inputChat = direct
-		? new Api.InputPeerUser({ userId: bigInt(7), accessHash: bigInt.zero })
+		? new Api.InputPeerUser({ userId: bigInt(7), accessHash: bigInt(777) })
 		: (discussion?.inputChat ?? new Api.InputPeerChat({ chatId: bigInt(42) }))
 	const workspace = await mkdtemp(join(tmpdir(), "yuki-social-"))
 	const dmRooms =
@@ -2133,7 +2133,9 @@ it("routes a same-speaker group acceptance through the cooldown only once", asyn
 	await inbound(20, "Юки, когда патч")
 	await inbound(21, "ок")
 	await inbound(20, "ок")
-	assert.equal(sent.length, 3)
+	assert.equal(sent.length, 4)
+	await inbound(20, "ок")
+	assert.equal(sent.length, 4)
 })
 
 it("does not promote references, forwarded names, quotes or URLs to direct group questions", async (t) => {
@@ -2388,9 +2390,10 @@ it("suggests private helper work for multi-source requests only on suitable addr
 	await inbound(7, "Юки, а ты как?")
 	await inbound(7, request, { fwdFrom: {} })
 	assert.match(String(turns[0].GroupSystemPrompt), /completionTarget=parent/)
+	assert.match(String(turns[1].GroupSystemPrompt), /completionTarget=parent/)
 	assert.equal(turns[0].RawBody, request)
 	assert.equal(turns.length, 4)
-	for (const turn of turns.slice(1))
+	for (const turn of turns.slice(2))
 		assert.doesNotMatch(String(turn.GroupSystemPrompt), /sessions_spawn/)
 })
 
@@ -2719,7 +2722,7 @@ it("reserves review for all three verified IDs, never the displayed name or allo
 		turns.map((turn) => turn.SenderId),
 		["7", "8", "9"],
 	)
-	for (const [index, role] of ["владелец", "Куратор", "Модератор"].entries()) {
+	for (const [index, role] of ["Юи (владелец)", "Куратор", "Модератор"].entries()) {
 		const turn = turns[index]
 		assert.equal(turn.WasMentioned, false)
 		assert.equal(turn.CommandAuthorized, true)

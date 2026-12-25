@@ -219,3 +219,13 @@ it("denies relays, global search, arbitrary writes and unknown future MCP action
 	assert.equal(allowed("a-new-read-only-action", { chatId: room }), false)
 	assert.equal(allowed("constructor", { chatId: room }), false)
 })
+
+it("accepts standard staff aliases while keeping conflicting or cross-chat aliases blocked", () => {
+	assert.ok(allowed("kick-user", { chat_id: room, user_id: "17" }, true))
+	assert.ok(allowed("unban-user", { chat_id: room, user: "17" }, true))
+	assert.ok(allowed("delete-message", { chat_id: room, messageIds: [12] }, true))
+	assert.ok(allowed("download-file", { peer: room, msgId: 17 }))
+	// Conflicting duplicate aliases and foreign chats stay rejected
+	assert.equal(allowed("kick-user", { chat_id: room, chatId: other, user_id: "17" }, true), false)
+	assert.equal(allowed("download-file", { peer: other, msgId: 17 }), false)
+})

@@ -126,14 +126,19 @@ export function createProfileModerator(now = Date.now) {
 			)
 			const member = check.participant
 			const author = check.users.find((u) => String(u.id) === senderId)
+			const isOrdinaryMember =
+				(member instanceof Api.ChannelParticipant && String(member.userId) === senderId) ||
+				(member instanceof Api.ChannelParticipantBanned &&
+					member.peer instanceof Api.PeerUser &&
+					String(member.peer.userId) === senderId &&
+					member.bannedRights?.viewMessages !== true)
 			if (
 				!(author instanceof Api.User) ||
 				author.bot ||
 				author.deleted ||
 				author.self ||
 				author.min ||
-				!(member instanceof Api.ChannelParticipant) ||
-				String(member.userId) !== senderId ||
+				!isOrdinaryMember ||
 				!valid()
 			) {
 				p.diagnose?.("not-ordinary")
@@ -141,7 +146,6 @@ export function createProfileModerator(now = Date.now) {
 			}
 			// The write is bound to the two exact peers checked above. A lost acknowledgement
 			// must not fall through into a second model-driven moderation turn.
-			remember(key, true, 10 * 60_000)
 			writing = true
 			stage = "ban"
 			await client.invoke(
@@ -161,7 +165,11 @@ export function createProfileModerator(now = Date.now) {
 			const seconds = Number((error as { seconds?: number } | null)?.seconds)
 			p.diagnose?.(seconds > 0 ? "rate-limit" : `${stage}-failed`)
 			if (Number.isFinite(seconds) && seconds > 0) resume = now() + 1000 * (seconds + 1)
-			if (!writing) remember(key, marked, 30_000)
+			if (writing) {
+				remember(key, true, 30_000)
+				return true
+			}
+			remember(key, false, 30_000)
 			return marked
 		}
 	}

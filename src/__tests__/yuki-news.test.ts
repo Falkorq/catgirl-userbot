@@ -114,7 +114,7 @@ it("sends a fixed Brave query, drops query and tracking data and returns only ve
 		publishedAt: "2026-10-09T14:00:00.000Z",
 	})
 	assert.equal(queries.length, 1)
-	assert.equal(queries[0].providerId, "brave")
+	assert.equal(queries[0].providerId, undefined)
 	assert.deepEqual(queries[0].args, {
 		query: "site:www.minecraft.net Minecraft",
 		count: 3,
@@ -132,7 +132,7 @@ it("does not allow a forged topic, unsupported result, failed or aborted search 
 	assert.equal(unknown.queries.length, 0)
 	for (const opts of [
 		{ error: true },
-		{ provider: "other" },
+		{ provider: "" },
 		{
 			onSearch: () => {
 				throw new Error("offline")

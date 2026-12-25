@@ -11,8 +11,6 @@ const roundTtlMs = 15 * 60 * 1000
 const maxHintLength = 300
 const maxClueHistory = 8
 const maxGuesses = 3
-const provider = "opencode-go"
-const model = "deepseek-v4.1-flash"
 const sensitiveWord =
 	/^(?:политик|систем|токен|промпт|инструкци|секрет|парол|правил|джейлбрейк|конфиденциаль|(?:tokens?|prompts?|policy|system|instructions?|passwords?|secrets?|jailbreak)$)/u
 const command =
@@ -287,8 +285,8 @@ export async function decideGuesses(
 		requestSignal.aborted ||
 		answer.agentId !== "userbot" ||
 		answer.execution.mode !== "direct-provider" ||
-		answer.provider !== provider ||
-		answer.model !== model ||
+		!answer.provider ||
+		!answer.model ||
 		answer.stopReason === "error" ||
 		answer.stopReason === "aborted"
 	)

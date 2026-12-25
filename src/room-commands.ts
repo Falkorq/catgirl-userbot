@@ -53,6 +53,73 @@ export function ignoreRoomCommand(input: RoomCommand): boolean {
 	return replyOut === true && (!replySenderId || /^[1-9]\d*$/u.test(replySenderId))
 }
 
+export const OPENCLAW_INTERNAL_COMMANDS = new Set([
+	"acp",
+	"activation",
+	"allowlist",
+	"approve",
+	"bash",
+	"commands",
+	"compact",
+	"config",
+	"context",
+	"debug",
+	"diagnostics",
+	"elevated",
+	"export",
+	"export-session",
+	"export-trajectory",
+	"help",
+	"learn",
+	"loop",
+	"mcp",
+	"model",
+	"models",
+	"new",
+	"plugin",
+	"plugins",
+	"reasoning",
+	"reset",
+	"restart",
+	"send",
+	"session",
+	"sessions",
+	"skill",
+	"skills",
+	"status",
+	"stop",
+	"subagents",
+	"think",
+	"thinking",
+	"trajectory",
+	"tts",
+	"update",
+	"usage",
+	"verbose",
+	"whoami",
+])
+
+export function isBlockedOpenClawCommand(input: {
+	text: string
+	isGroup: boolean
+	isOwner: boolean
+	selfUsername?: string
+}): boolean {
+	const token =
+		/^(?:(?:@[a-z0-9_]+|юки|yuki)[\s,:]+)*\/([a-z0-9_-]{1,32})(?:@([a-z0-9_]+))?(?=@|\s|:|$)/iu.exec(
+			input.text.trimStart(),
+		)
+	if (!token) return false
+	if (getModerationCommandName(input.text)) return false
+	if (token[2]) {
+		const self = input.selfUsername?.replace(/^@/, "").toLowerCase()
+		if (!self || token[2].toLowerCase() !== self) return false
+	}
+	const name = token[1].toLowerCase()
+	if (!OPENCLAW_INTERNAL_COMMANDS.has(name)) return false
+	return input.isGroup ? true : !input.isOwner
+}
+
 // A reply about the layout of our previous warning is not a new offense.
 // Never emit an Iris trigger against the person suggesting the edit.
 export function isWarnFormattingRequest(text: string, ownReply?: string) {

@@ -79,10 +79,51 @@ async function profileUser(
 	return new Api.InputPeerUserFromMessage({ peer, msgId: m.id, userId: m.fromId.userId })
 }
 
-// Match the literal badge, including full-width digits and plus. Do not turn
-// other Unicode numerals into a badge or match the tail of a year or a sum.
-export function markedTitle(title: string): boolean {
-	return /🔞|(?<!\p{N})(?<!\p{N}[.,])[1１][8８]\s*[+＋](?!\s*[\p{N}+＋])/u.test(title)
+function normalizeBadgeText(raw: string): string {
+	const stripped = raw.replace(
+		/\u00ad|\u200b|\u200c|\u200d|\u200e|\u200f|\u2060|\ufeff|[\ufe00-\ufe0f]/gu,
+		"",
+	)
+	let out = ""
+	for (const ch of stripped) {
+		const cp = ch.codePointAt(0)!
+		// Fullwidth digits ０-９
+		if (cp >= 0xff10 && cp <= 0xff19) out += String(cp - 0xff10)
+		// Mathematical bold/double-struck/sans/mono digits 𝟎-𝟿
+		else if (cp >= 0x1d7ce && cp <= 0x1d7ff) out += String((cp - 0x1d7ce) % 10)
+		// Circled digits ①-⑨, ⓪
+		else if (cp >= 0x2460 && cp <= 0x2468) out += String(cp - 0x245f)
+		else if (cp === 0x24ea) out += "0"
+		// Plus variants
+		else if (ch === "＋" || ch === "➕" || ch === "⁺") out += "+"
+		else out += ch
+	}
+	return out
+}
+
+// Match the literal badge, including full-width/math digits and plus variants.
+// Do not turn other Unicode numerals into a badge or match the tail of a year or a sum.
+export function markedTitle(title: string, context: "channel" | "bio" = "channel"): boolean {
+	let normalized = normalizeBadgeText(title)
+	if (context === "bio") {
+		normalized = normalized
+			.replace(
+				/(?<![\p{L}\d])(?:node(?:\.?js)?|python|go|java|rust|ubuntu|debian|ios|android|xcode|sdk|api|react|vue|next(?:\.?js)?|postgres(?:ql)?|cuda|php)\s*18\+(?![\d+])/giu,
+				" ",
+			)
+			.replace(/18\+\s*(?:час\p{L}*|лет|год\p{L}*|yrs?|years?|hrs?|hours?|days?|дн\p{L}*)/giu, " ")
+			.replace(
+				/(?<![\p{L}\d])(?:художник|артист|автор|музыкант|дизайнер|монтаж[её]р|стример|artist|creator|writer|dev(?:eloper)?)[,\s]+18\+(?!\s*(?:арт|контент|фото|видео|канал|портрет|nsfw|слив|чат|групп|онли|only|приват))/giu,
+				" ",
+			)
+			.replace(/(?<![\p{L}\d])dni\s*18\+(?![\d+])/giu, " ")
+	}
+	if (/🔞/u.test(normalized)) return true
+	if (/(?<!\d)(?<!\d[.,])18\s*\+(?!\s*[\d+])/u.test(normalized)) return true
+	if (/(?<!\d)(?<!\d[.,])18\s*\+\s+(?:20\d\d(?![\d])|\d{1,2}\/\d{1,2})/u.test(normalized))
+		return true
+	if (/(?<![\p{L}\d+])\+18(?![\d+])/u.test(normalized)) return true
+	return false
 }
 
 type Profile = { fullUser: Api.UserFull; author: Api.User }
@@ -115,7 +156,7 @@ function userPhotoId(author: Api.User, fullUser: Api.UserFull): string | undefin
 	const fromUser = String(id)
 	const fromFull =
 		fullUser.profilePhoto instanceof Api.Photo ? String(fullUser.profilePhoto.id) : undefined
-	if (fullUser.profilePhoto != null && fromUser !== fromFull) return
+	if (fullUser.profilePhoto instanceof Api.Photo && fromUser !== fromFull) return
 	return fromUser
 }
 
@@ -175,11 +216,13 @@ export async function readPersonalChannel(
 		if (hasPersonalPhoto(fresh.author, fresh.fullUser) !== hasPersonalPhoto(author, fullUser))
 			return false
 		if (source === "bio")
-			return fresh.fullUser.about === fullUser.about && markedTitle(fresh.fullUser.about ?? "")
+			return (
+				fresh.fullUser.about === fullUser.about && markedTitle(fresh.fullUser.about ?? "", "bio")
+			)
 		if (hasPersonalPhoto(fresh.author, fresh.fullUser)) return false
 		return !!photoId && userPhotoId(fresh.author, fresh.fullUser) === photoId
 	}
-	if (extra?.bio && markedTitle(fullUser.about ?? "")) {
+	if (extra?.bio && markedTitle(fullUser.about ?? "", "bio")) {
 		if (!(await reread("bio"))) return "unknown"
 		extra.onSource?.("bio")
 		return "marked"

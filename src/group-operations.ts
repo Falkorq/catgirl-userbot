@@ -118,7 +118,7 @@ export function authorizedOperator(
 export const operationHelp = [
 	"Ты можешь сама выбрать действие telegram_userbot по смыслу просьбы. Параметры передавай в params или рядом с action. Уточняй только то, чего действительно не хватает.",
 	"Для поста по ссылке есть read-post и edit-post. Для нового поста используй publish (chatId, text, при желании photo=selfie для твоей аватарки или attachment для присланного фото).",
-	"Ещё доступны send-message (chatId, text), send-scheduled (chatId, text, scheduleDate в Unix-секундах), send-file и send-album (chatId, caption, вложения сообщения или реплая), set-profile-photo и update-profile (firstName, lastName, bio, username). О результате суди по квитанции.",
+	"Ещё доступны send-message (chatId, text), send-scheduled (chatId, text, scheduleDate в Unix-секундах), send-file и send-album (chatId, caption, вложения сообщения или реплая), set-profile-photo (без лишних параметров; работает по фото в сообщении или по реплаю на фото) и update-profile (firstName, lastName, bio, username). О результате суди по квитанции.",
 ].join(" ")
 const actions = new Set([
 	"set-profile-photo",
@@ -174,7 +174,6 @@ function validateSource(p: GroupSource) {
 		m.out ||
 		m.fwdFrom ||
 		m.viaBotId ||
-		m.replyTo?.quoteText ||
 		m.replyTo?.replyToPeerId ||
 		String(m.chatId) !== p.chatId ||
 		String(m.senderId) !== p.senderId
@@ -190,6 +189,7 @@ function readOnlyRequest(text: string) {
 		.replace(/(?:https?:\/\/)?(?:t\.me|telegram\.me)\/\S+/giu, "")
 		.replace(/^\s*(?:юки|yuki)[,!\s]*/iu, "")
 		.trim()
+	const wrapper = text.split(/:\s*|\n/, 1)[0] ?? text
 	return (
 		!task ||
 		(/(?:^|[ ,])(?:почему|зачем|кто|как так|из-за чего)(?!\p{L})/iu.test(task) &&
@@ -199,10 +199,16 @@ function readOnlyRequest(text: string) {
 			task,
 		) &&
 			!/\sи\s/iu.test(task)) ||
-		reported.test(text) ||
-		/(?:^|[\s,])(?:не (?:трогай|редактируй|правь|удаляй|пытайся|пробуй|менять|отправлять|публиковать|писать|трогать)|без (?:изменений|правок|публикации)|зачем ты|почему ты|что если|если (?:я|тебе|мы)|только (?:посмотри|прочитай|покажи|черновик))(?=\s|$|[?!,.])/iu.test(
-			text,
-		)
+		reported.test(wrapper) ||
+		/(?:^|[\s,])(?:не (?:трогай|редактируй|правь|удаляй|пытайся|пробуй|менять|отправлять|публиковать|писать|трогать)|без (?:изменений|правок|публикации)|только (?:посмотри|прочитай|покажи|черновик))(?=\s|$|[?!,.])/iu.test(
+			wrapper,
+		) ||
+		(/^(?:(?:а|ну|слушай|кстати)[ ,]+)?(?:зачем ты|почему ты|что если|если (?:я|тебе|мы))(?=\s|$|[?!,.])/iu.test(
+			task,
+		) &&
+			!/[.;\n]\s*(?:а |теперь |пожалуйста |давай )*(?:поменяй|смени|обнови|опубликуй|запости|отправь|удали|поставь|добавь|исправь|перепиши)(?!\p{L})/iu.test(
+				task,
+			))
 	)
 }
 export function wantsAvatar(text: string) {
@@ -210,7 +216,7 @@ export function wantsAvatar(text: string) {
 		verb.test(text) &&
 		avatar.test(text) &&
 		!reported.test(text) &&
-		!/(?:био|юзернейм|описани|обложк|ник |имя |аватар\p{L}* (?:ему|ей|групп|канал)|на аву (?:канал|групп)|не (?:на |мне )?аву)/iu.test(
+		!/(?:био|юзернейм|описани|обложк|(?<!\p{L})ник |(?<!\p{L})имя |аватар\p{L}* (?:ему|ей|групп|канал)|на аву (?:канал|групп)|не (?:на |мне )?аву)/iu.test(
 			text,
 		)
 	)
@@ -240,12 +246,13 @@ function mediaSet(p: GroupSource) {
 		p.parent.media
 	)
 		messages.push(p.parent)
+	const allowForwardedAvatar = wantsAvatar(p.text) && messages.length === 1
 	if (
 		messages.length > 10 ||
 		messages.some(
 			(m) =>
 				String(m.chatId) !== p.chatId ||
-				m.fwdFrom ||
+				(m.fwdFrom && !allowForwardedAvatar) ||
 				m.viaBotId ||
 				m.noforwards ||
 				m.media?.className === "MessageMediaWebPage" ||
@@ -385,8 +392,16 @@ export function createGroupOperation(p: GroupSource) {
 				details: { action, confirmed: true },
 			}
 		}
+		const benignExtraFields = new Set([
+			"reason",
+			"note",
+			"comment",
+			"silent",
+			"parseMode",
+			"parse_mode",
+		])
 		function fields(names: string[]) {
-			if (Object.keys(args).some((k) => !names.includes(k)))
+			if (Object.keys(args).some((k) => !names.includes(k) && !benignExtraFields.has(k)))
 				refuse("Лишний параметр. Посмотри help именно для групповых действий.")
 		}
 		if (action === "read-channel" || action === "read-post-replies") {
@@ -569,6 +584,14 @@ export function createGroupOperation(p: GroupSource) {
 		if (action === "set-profile-photo") {
 			fields(["messageId", "chatId"])
 			if (
+				files.length === 1 &&
+				files[0].media instanceof Api.MessageMediaDocument &&
+				files[0].media.document instanceof Api.Document &&
+				/^image\/(?:jpeg|png)$/iu.test(files[0].media.document.mimeType) &&
+				Number(files[0].media.document.size) > 10 * 1024 * 1024
+			)
+				refuse("Картинка больше 10 МБ — пришли обычным фото (не файлом) или сожми до 10 МБ")
+			if (
 				!wantsAvatar(p.text) ||
 				files.length !== 1 ||
 				!isImage(files[0]) ||
@@ -611,10 +634,14 @@ export function createGroupOperation(p: GroupSource) {
 								: /имя|ник|назови|переимен/iu
 				const creativeBio =
 					k === "bio" && /придумай|сама|на свой вкус|своими словами|как хочешь/iu.test(p.text)
-				if (
-					!requested.test(p.text) ||
-					(!creativeBio && !p.text.toLowerCase().includes(value.toLowerCase()))
-				)
+				const lowerText = p.text.toLowerCase()
+				const lowerValue = value.toLowerCase()
+				const valueMatches =
+					lowerText.includes(lowerValue) ||
+					(k === "firstName" &&
+						lowerValue.length >= 5 &&
+						lowerText.includes(lowerValue.slice(0, 5)))
+				if (!requested.test(p.text) || (!creativeBio && !valueMatches))
 					refuse("Напиши точное новое значение поля профиля")
 				data[k] = value
 			}

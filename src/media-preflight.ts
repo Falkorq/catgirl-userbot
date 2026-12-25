@@ -60,6 +60,10 @@ function localPath(source: string, workspace: string) {
 	return /^~[\\/]/u.test(path) ? resolve(homedir(), path.slice(2)) : resolve(workspace, path)
 }
 
+const IMAGE_EXT_PATTERN = /\.(?:jpe?g|png|webp|gif|bmp|avif|tiff?|heic|heif)$/iu
+const NON_IMAGE_EXT_PATTERN =
+	/\.(?:mp4|mov|mkv|webm|avi|m4v|3gp|mp3|ogg|oga|opus|wav|flac|m4a|aac|pdf|zip|rar|7z|tar|gz|docx?|xlsx?|pptx?|txt|json|csv|tgs|bin)$/iu
+
 // OpenClaw can split one message tool batch into separate adapter calls.
 // Check every local file before the first call. Never fetch a URL, forward
 // a file handle or weaken the actual sender's independent media checks.
@@ -70,8 +74,27 @@ export async function guardMediaPreflight(
 ): Promise<{ block: true; blockReason: string } | undefined> {
 	const nested = event.toolName === "dispatch_action"
 	const name = nested ? event.params.id : event.toolName
-	if (name !== "message" && name !== "openclaw:core:message") return
 	const args = nested ? event.params.args : event.params
+	if (
+		(name === "view_image" || name === "image" || name === "openclaw:core:view_image") &&
+		record(args)
+	) {
+		const candidate = [args.path, args.image, args.filePath, args.url].find(
+			(v): v is string => typeof v === "string" && v.trim().length > 0,
+		)
+		if (candidate) {
+			const cleanPath = candidate.trim().split(/[?#]/, 1)[0] ?? candidate.trim()
+			if (!IMAGE_EXT_PATTERN.test(cleanPath) && NON_IMAGE_EXT_PATTERN.test(cleanPath)) {
+				return {
+					block: true,
+					blockReason:
+						"Инструмент view_image принимает только изображения (jpg, png, webp, gif). Видео, аудио, документы и .tgs напрямую смотреть нельзя.",
+				}
+			}
+		}
+		return
+	}
+	if (name !== "message" && name !== "openclaw:core:message") return
 	if (!record(args) || args.action !== "send" || args.dryRun === true) return
 	if (
 		(ctx.agentId && ctx.agentId !== "userbot") ||

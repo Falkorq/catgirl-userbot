@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { writeJsonAtomic } from "./atomic-write.js"
 import { isQuestion } from "./questions.js"
 
 type Sample = {
@@ -63,25 +64,45 @@ export function countHelperCalls(content: unknown) {
 	}
 	return { spawnCalls, yieldCalls }
 }
-async function transcriptUsage(workspace: string, start: number, end: number) {
+const MAX_TRANSCRIPT_ROWS = 4096
+const MAX_TRANSCRIPT_MS = 150
+const MAX_ZSTD_OUTPUT_BYTES = 262_144
+
+async function transcriptUsage(workspace: string, accountId: string, start: number, end: number) {
 	try {
 		const { DatabaseSync } = await import("node:sqlite")
 		const { zstdDecompressSync } = await import("node:zlib")
 		const db = new DatabaseSync(
 			join(dirname(workspace), "agents", "userbot", "agent", "openclaw-agent.sqlite"),
-			{ readOnly: true },
+			{ readOnly: true, timeout: 50 },
 		)
 		try {
-			const rows = db.prepare(
-				"SELECT e.event_json,e.event_zstd FROM transcript_events e INNER JOIN session_nodes n ON e.session_id=n.current_session_id WHERE n.session_key LIKE 'agent:userbot:telegram-userbot:%' AND e.message_role='assistant' AND e.created_at BETWEEN ? AND ?",
+			const hasActive = Boolean(
+				db
+					.prepare(
+						"SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_transcript_active_events'",
+					)
+					.get(),
 			)
+			const eventTable = hasActive ? "session_transcript_active_events" : "transcript_events"
+			const rows = db.prepare(
+				`SELECT e.event_json,e.event_zstd FROM ${eventTable} e INNER JOIN session_nodes n ON e.session_id=n.current_session_id WHERE (n.session_key LIKE ? OR (? = 'default' AND (n.session_key LIKE 'agent:userbot:telegram-userbot:group:%' OR n.session_key LIKE 'agent:userbot:telegram-userbot:direct:%' OR n.session_key LIKE 'agent:userbot:telegram-userbot:user:%'))) AND e.message_role='assistant' AND e.created_at BETWEEN ? AND ?`,
+			)
+			const prefix = `agent:userbot:telegram-userbot:${accountId}:%`
+			const startedAt = Date.now()
+			let seen = 0
 			let tokens = 0,
 				measurements = 0,
 				helperSpawnCalls = 0,
 				helperYieldCalls = 0
-			for (const row of rows.iterate(start, end)) {
+			for (const row of rows.iterate(prefix, accountId, start, end)) {
+				seen += 1
+				if (seen > MAX_TRANSCRIPT_ROWS || Date.now() - startedAt > MAX_TRANSCRIPT_MS) break
 				const raw =
-					row.event_json ?? zstdDecompressSync(row.event_zstd as Uint8Array).toString("utf8")
+					row.event_json ??
+					zstdDecompressSync(row.event_zstd as Uint8Array, {
+						maxOutputLength: MAX_ZSTD_OUTPUT_BYTES,
+					}).toString("utf8")
 				const message = JSON.parse(String(raw))?.message
 				const usage = message?.usage
 				const counts = countHelperCalls(message?.content)
@@ -144,18 +165,30 @@ export async function openConversationMetrics(options: {
 		if ((e as NodeJS.ErrnoException).code !== "ENOENT") options.onError()
 	}
 	let tail = Promise.resolve()
+	let saveScheduled = false
+	let pendingReport = false
 	async function atomic(file: string, data: unknown) {
-		await mkdir(dir, { recursive: true, mode: 0o700 })
-		await writeFile(`${file}.tmp`, JSON.stringify(data, null, 2), { mode: 0o600 })
-		await rename(`${file}.tmp`, file)
+		await writeJsonAtomic(file, data, { dirMode: 0o700, spaces: 2 })
 	}
 	function store(first = false) {
-		const data = structuredClone(c)
-		const end = Date.now()
+		if (first) pendingReport = true
+		if (saveScheduled) return
+		saveScheduled = true
 		tail = tail
+			.catch(() => {})
 			.then(async () => {
-				if (first) {
-					const usage = await transcriptUsage(options.workspaceDir, data.start, end)
+				saveScheduled = false
+				const writeReport = pendingReport
+				pendingReport = false
+				const data = structuredClone(c)
+				const end = Date.now()
+				if (writeReport) {
+					const usage = await transcriptUsage(
+						options.workspaceDir,
+						options.accountId,
+						data.start,
+						end,
+					)
 					await atomic(report, {
 						from: new Date(data.start).toISOString(),
 						to: new Date(end).toISOString(),

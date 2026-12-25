@@ -182,6 +182,11 @@ it("resolves tool targets by peer type even when group and user share their raw 
 		group,
 	)
 	peerCache.setForChat(p.accountId, "7", direct)
+	assert.equal(
+		await resolveExpressionPeer(p.client, p.accountId, { chatId: "-1007", chatType: "group" }),
+		group,
+	)
+	peerCache.clear(p.accountId)
 	await assert.rejects(
 		resolveExpressionPeer(p.client, p.accountId, { chatId: "-1007", chatType: "group" }),
 		/mismatch/,

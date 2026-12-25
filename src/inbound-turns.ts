@@ -1,4 +1,62 @@
-import type { Api } from "telegram"
+import { Api } from "telegram"
+
+const EMBEDDED_LINK_LIMIT = 8
+const EMBEDDED_URL_MAX_LEN = 512
+const UNSAFE_EMBEDDED_URL = /[\s<>"'`[\]\p{Cc}\p{Cf}]/u
+
+/** Render Telegram `MessageEntityTextUrl` hyperlinks inline so the model sees
+ * the actual destination URL, not only the clickable anchor text. Rejects
+ * non-HTTP(S) schemes and characters that could smuggle prompt delimiters. */
+export function formatMessageTextWithLinks(
+	message: Pick<Api.Message, "message" | "entities"> | undefined,
+): string {
+	const raw = typeof message?.message === "string" ? message.message : ""
+	const entities = message?.entities
+	if (!raw || !Array.isArray(entities) || entities.length === 0) return raw
+	const inserts: Array<{ at: number; url: string }> = []
+	const trailing: string[] = []
+	const seen = new Set<string>()
+	let lastEnd = 0
+	const candidates = entities
+		.filter((e): e is Api.MessageEntityTextUrl => e instanceof Api.MessageEntityTextUrl)
+		.sort((a, b) => a.offset - b.offset)
+	for (const entity of candidates) {
+		if (seen.size >= EMBEDDED_LINK_LIMIT) break
+		const url = typeof entity.url === "string" ? entity.url.trim() : ""
+		if (
+			!url ||
+			url.length > EMBEDDED_URL_MAX_LEN ||
+			!/^https?:\/\//iu.test(url) ||
+			UNSAFE_EMBEDDED_URL.test(url) ||
+			seen.has(url) ||
+			raw.includes(url)
+		)
+			continue
+		seen.add(url)
+		const end = entity.offset + entity.length
+		if (
+			Number.isSafeInteger(entity.offset) &&
+			Number.isSafeInteger(entity.length) &&
+			entity.offset >= 0 &&
+			entity.length > 0 &&
+			end <= raw.length &&
+			entity.offset >= lastEnd
+		) {
+			inserts.push({ at: end, url })
+			lastEnd = end
+		} else {
+			trailing.push(url)
+		}
+	}
+	if (!inserts.length && !trailing.length) return raw
+	let out = raw
+	for (let i = inserts.length - 1; i >= 0; i--) {
+		const { at, url } = inserts[i]
+		out = `${out.slice(0, at)} (${url})${out.slice(at)}`
+	}
+	if (trailing.length) out = `${out}\n${trailing.join("\n")}`
+	return out
+}
 
 /** Topic roots route messages. Quotes from a different peer have a different message-ID space. */
 export function localReplyId(message: Api.Message): number | undefined {
@@ -73,21 +131,24 @@ export function formatGroupHistory(
 	currentIds: ReadonlySet<number>,
 	previousId?: number,
 	minLines = 2,
+	opts?: { maxLines?: number; maxChars?: number; maxLineChars?: number },
 ): string | undefined {
+	const maxLines = opts?.maxLines ?? 12
+	const maxLineChars = opts?.maxLineChars ?? 180
 	const byId = new Map<number, GroupHistoryLine>()
 	const latest = Math.max(...currentIds)
 	for (const item of history) {
 		if (!currentIds.has(item.id) && item.id < latest && item.text.trim()) byId.set(item.id, item)
 	}
 	const lines: string[] = []
-	let remaining = 1600
-	for (const item of [...byId.values()].sort((a, b) => b.id - a.id).slice(0, 12)) {
+	let remaining = opts?.maxChars ?? 1600
+	for (const item of [...byId.values()].sort((a, b) => b.id - a.id).slice(0, maxLines)) {
 		// Retain local context for fragments as well as unseen messages since the previous turn.
 		if (previousId !== undefined && item.id <= previousId && lines.length >= minLines) break
 		const sender = item.sender.replace(/\s+/gu, " ").trim().slice(0, 64)
 		const text = item.text.replace(/\s+/gu, " ").trim()
 		const reply = item.replyTo ? ` ↪ #${item.replyTo}` : ""
-		const line = `[${item.time} #${item.id}] ${sender}${reply}: ${text.length > 180 ? `${text.slice(0, 179)}…` : text}`
+		const line = `[${item.time} #${item.id}] ${sender}${reply}: ${text.length > maxLineChars ? `${text.slice(0, maxLineChars - 1)}…` : text}`
 		if (line.length > remaining) break
 		lines.unshift(line)
 		remaining -= line.length + 1

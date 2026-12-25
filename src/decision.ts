@@ -59,7 +59,7 @@ function cooldownPenalty(chat: YukiChatState, now: Date, cooldownMs: number): nu
 	const lastVisible = chat.lastParticipationAt ?? chat.lastReplyAt
 	if (!lastVisible) return 0
 	const elapsed = now.getTime() - Date.parse(lastVisible)
-	return elapsed >= 0 && elapsed < cooldownMs ? 0.3 : 0
+	return elapsed >= 0 && elapsed < cooldownMs ? 0.28 : 0
 }
 
 export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
@@ -83,8 +83,8 @@ export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
 
 	const rawScore =
 		0.15 +
-		0.2 * (topicMatch ? 1 : 0) +
-		0.15 * (question ? 1 : 0) +
+		0.24 * (topicMatch ? 1 : 0) +
+		0.2 * (question ? 1 : 0) +
 		0.1 * (input.isReply ? 1 : 0) +
 		0.15 * ((global.sociability + (chat.energy ?? global.activity)) / 200) +
 		0.1 * (chat.interest / 100) +

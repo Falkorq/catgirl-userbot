@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
@@ -145,6 +145,89 @@ export async function guardRoomPrivacy(
 		.replace(/^openclaw:(?:plugin:)?telegram-userbot:telegram_userbot$/u, "telegram_userbot")
 	if (safeTools.has(tool)) return
 	if (tool === "session_status" && (!args.sessionKey || args.sessionKey === key)) return
+	if (
+		tool === "skills_read" &&
+		typeof args.name === "string" &&
+		skills.includes(args.name.trim()) &&
+		Object.keys(args).every((k) => k === "name")
+	)
+		return
+	if (tool === "memory_search" || tool === "memory_get") {
+		const isGroupRoom = session?.group === true || chat.startsWith("-")
+		if (!isGroupRoom) {
+			const verifiedSender = sender ?? live?.senderId
+			if (!verifiedSender || verifiedSender !== chat) return blocked()
+			const base = cfg.channels?.[channel]
+			if (!record(base)) return blocked()
+			const override = record(base.accounts) ? base.accounts[account] : undefined
+			const raw = record(override) ? { ...base, ...override } : base
+			if (raw.enabled === false || !isDmAllowed(resolveConfig(raw), chat)) return blocked()
+		}
+		if (tool === "memory_search") {
+			const allowedKeys = new Set([
+				"query",
+				"maxResults",
+				"minScore",
+				"limit",
+				"sources",
+				"max_results",
+				"min_score",
+			])
+			if (!Object.keys(args).every((k) => allowedKeys.has(k))) return blocked()
+			if (args.query !== undefined && typeof args.query !== "string") return blocked()
+			if (args.sources !== undefined) {
+				if (
+					!Array.isArray(args.sources) ||
+					args.sources.length === 0 ||
+					!args.sources.every((s) => s === "memory")
+				)
+					return blocked()
+				return
+			}
+			const nextArgs: Args = { ...args, sources: ["memory"] }
+			return nested ? { params: { ...event.params, args: nextArgs } } : { params: nextArgs }
+		}
+		if (
+			typeof args.path !== "string" ||
+			!Object.keys(args).every((k) => ["path", "from", "lines"].includes(k))
+		)
+			return blocked()
+		const rel = args.path.trim()
+		if (
+			!rel ||
+			isAbsolute(rel) ||
+			/^[\\/]{2}|^~[\\/]|^[a-z][\w+.-]*:/iu.test(rel) ||
+			rel.split(/[\\/]/u).some((part) => {
+				const lower = part.toLowerCase()
+				return lower === ".." || lower === ".dreams" || lower === "dreaming"
+			})
+		)
+			return blocked()
+		const workspace = resolveAgentWorkspaceDir(cfg, "userbot")
+		const sharedFile = resolve(workspace, "MEMORY.md")
+		const memoryDir = resolve(workspace, "memory")
+		const semanticDir = resolve(memoryDir, "semantic")
+		const dreamsDir = resolve(memoryDir, ".dreams")
+		const dreamingDir = resolve(memoryDir, "dreaming")
+		const candidate = resolve(workspace, rel)
+		const isAllowedShared = (p: string) =>
+			p === sharedFile ||
+			(isPathInside(semanticDir, p) &&
+				!isPathInside(dreamsDir, p) &&
+				!isPathInside(dreamingDir, p) &&
+				p.toLowerCase().endsWith(".md")) ||
+			(dirname(p) === memoryDir && /^\d{4}-\d{2}-\d{2}\.md$/u.test(basename(p)))
+		if (!isAllowedShared(candidate)) return blocked()
+		try {
+			const canonical = await realpath(candidate)
+			if (!isAllowedShared(canonical) || canonical !== candidate) return blocked()
+			const info = await stat(canonical)
+			if (!info.isFile() || info.nlink !== 1) return blocked()
+		} catch {
+			return blocked()
+		}
+		return
+	}
 	if (!["read", "pdf", "image", "view_image", "message", "telegram_userbot"].includes(tool))
 		return blocked()
 	// Account actions have a separate route and permission check in execute().
@@ -156,11 +239,7 @@ export async function guardRoomPrivacy(
 			if (Array.isArray(v)) return v.every((x) => collect(x, depth + 1))
 			if (!record(v)) return true
 			for (const [key, value] of Object.entries(v)) {
-				if (
-					/^(?:(?:local|file|media|image|audio|video|thumb|thumbnail|photo|cover)[_-]?)?path$/iu.test(
-						key,
-					)
-				) {
+				if (/path$/iu.test(key)) {
 					if (typeof value !== "string") return false
 					uploads.push(value)
 				} else if (key === "params" && typeof value === "string") {
@@ -201,6 +280,8 @@ export async function guardRoomPrivacy(
 			"peer",
 			"chat_id",
 			"channel_id",
+			"roomId",
+			"room_id",
 			"destination",
 		]) {
 			if (args[k] === undefined) continue
@@ -277,4 +358,63 @@ export async function guardRoomPrivacy(
 	} catch {
 		return blocked()
 	}
+}
+
+const targetlessReadActions = new Set(["search", "download-file", "emoji-list", "sticker-search"])
+const targetLikeKeys = [
+	"chat",
+	"to",
+	"target",
+	"chatId",
+	"channelId",
+	"peer",
+	"chat_id",
+	"roomId",
+	"room_id",
+] as const
+
+// OpenClaw's host-exact-current gate rejects `target`/`to` on `targetMode: "none"`
+// retrieval actions (search, download-file, emoji-list, sticker-search) while
+// requiring `chatId` (or `channelId`/`roomId`) to match the current conversation.
+export function normalizeMessageReadParams(
+	event: { toolName: string; params: Args },
+	ctx: Context,
+): { params: Args } | undefined {
+	if (ctx.agentId && ctx.agentId !== "userbot") return
+	const nested = event.toolName === "dispatch_action"
+	const raw = nested ? event.params.id : event.toolName
+	const args = nested ? event.params.args : event.params
+	if (typeof raw !== "string" || !record(args)) return
+	const tool = raw.replace(/^openclaw:core:/u, "")
+	if (tool !== "message") return
+	if (typeof args.action !== "string" || !targetlessReadActions.has(args.action)) return
+	if (args.channel && args.channel !== channel) return
+	const live = moderationTurn.getStore()
+	const session = userbotRoom(ctx.sessionKey)
+	const chat = session?.chat ?? live?.chatId ?? live?.senderId
+	if (!chat || !/^-?[1-9]\d*$/u.test(chat)) return
+	for (const key of targetLikeKeys) {
+		const value = args[key]
+		if (value === undefined || value === null || String(value).trim() === "") continue
+		const parsed = parseTelegramTarget(String(value))
+		if (!parsed || parsed.chatId !== chat) return
+	}
+	const exact = chat.startsWith("-") ? `group:${chat}` : `user:${chat}`
+	const nextArgs: Args = { ...args, chatId: exact }
+	if (!nextArgs.channel) nextArgs.channel = channel
+	// OpenClaw merges hook params with Object.defineProperties over the original
+	// descriptors, so explicitly overwrite forbidden keys with undefined.
+	for (const key of [
+		"target",
+		"to",
+		"channelId",
+		"chat",
+		"peer",
+		"chat_id",
+		"roomId",
+		"room_id",
+	] as const) {
+		if (Object.hasOwn(args, key)) nextArgs[key] = undefined
+	}
+	return nested ? { params: { ...event.params, args: nextArgs } } : { params: nextArgs }
 }

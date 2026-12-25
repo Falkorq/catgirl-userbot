@@ -40,7 +40,7 @@ describe("group decision", () => {
 		const result = computeGroupDecision({ ...base, text: "что там по silver palace?" })
 		assert.equal(result.dispatch, true)
 		assert.ok(result.score >= 0.55)
-		assert.equal(Number(result.score.toFixed(2)), 0.64)
+		assert.equal(Number(result.score.toFixed(2)), 0.73)
 	})
 
 	it("matches whole topic words and phrases only, regardless of case or punctuation", () => {
@@ -125,7 +125,7 @@ describe("group decision", () => {
 	})
 
 	it("uses energy from this chat for ordinary participation", () => {
-		const input = { ...base, text: "silver", isReply: true, threshold: 0.58 }
+		const input = { ...base, text: "silver", isReply: true, threshold: 0.62 }
 		assert.equal(
 			computeGroupDecision({ ...input, chat: { ...base.chat, energy: 60 } }).dispatch,
 			true,

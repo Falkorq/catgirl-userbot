@@ -74,6 +74,24 @@ const BLOCKED_TOOLS = new Set([
 	"telegram-logout",
 	"telegram-terminate-session",
 	"telegram-clear-session",
+	"telegram-get-sessions",
+])
+
+const HIGH_RISK_WRITE_TOOLS = new Set([
+	"telegram-leave-group",
+	"telegram-set-admin",
+	"telegram-remove-admin",
+	"telegram-delete-profile-photo",
+	"telegram-delete-folder",
+	"telegram-delete-business-chat-link",
+	"telegram-close-poll",
+	"telegram-block-user",
+	"telegram-report-spam",
+	"telegram-set-auto-delete",
+	"telegram-set-privacy",
+	"telegram-set-global-privacy-settings",
+	"telegram-ban-user",
+	"telegram-kick-user",
 ])
 
 const PAID_TOOL_PATTERN = /paid-reaction|stars|gift|topup|top-up|subscription|premium/i
@@ -94,7 +112,10 @@ function loadToolsModule(): Promise<ToolsModule> {
 			)
 		}
 		return module as ToolsModule
-	})()
+	})().catch((error) => {
+		toolsModulePromise = null
+		throw error
+	})
 	return toolsModulePromise
 }
 
@@ -119,7 +140,10 @@ export function loadMcpToolCatalog(telegram: object): Promise<McpToolCatalog> {
 			telegram,
 		)
 		return tools
-	})()
+	})().catch((error) => {
+		catalogCache.delete(telegram)
+		throw error
+	})
 	catalogCache.set(telegram, promise)
 	return promise
 }
@@ -210,7 +234,8 @@ export function listMcpTools(catalog: McpToolCatalog): string {
 }
 
 const FIELD_ALIASES: Record<string, readonly string[]> = {
-	chatId: ["chat", "to", "target", "channelId", "peer"],
+	chatId: ["chat", "to", "target", "channelId", "peer", "chat_id"],
+	userId: ["user_id", "user", "targetUserId", "target_user_id"],
 	messageId: ["message_id", "msgId", "id"],
 	text: ["message", "body"],
 	shortName: ["stickerSet", "set", "pack"],
@@ -262,6 +287,8 @@ function isChatTargetKey(key: string): boolean {
 		lower === "target" ||
 		lower === "to" ||
 		lower === "channelid" ||
+		lower === "chat_id" ||
+		lower.endsWith("_chat_id") ||
 		lower.endsWith("chatid") ||
 		lower.endsWith("chat")
 	)
@@ -369,8 +396,10 @@ export async function callMcpTool(params: {
 			`[telegram-userbot] ${tool.name} is disabled in this integration; use the OpenClaw CLI for session management`,
 		)
 	}
-	const paid = PAID_TOOL_PATTERN.test(tool.name)
-	const destructive = tool.annotations?.destructiveHint === true
+	const readOnly = tool.annotations?.readOnlyHint === true
+	const paid = !readOnly && PAID_TOOL_PATTERN.test(tool.name)
+	const destructive =
+		tool.annotations?.destructiveHint === true || HIGH_RISK_WRITE_TOOLS.has(tool.name)
 	if ((paid || destructive) && params.confirm !== true) {
 		const reason = paid
 			? "This action can spend Telegram Stars or change paid subscriptions"

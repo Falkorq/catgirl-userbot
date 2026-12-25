@@ -60,22 +60,28 @@ export function createReplyOffers() {
 	type Pending = { kind: ReplyOffer; sender: string; receipt: string; at: number }
 	const pending = new Map<string, Pending>()
 	const ttl = 4 * 60_000
+	const offerKey = (topic: string, sender: string) => `${topic}\0${sender}`
+	const prune = (now: number) => {
+		for (const [key, offer] of pending)
+			if (now < offer.at || now - offer.at >= ttl) pending.delete(key)
+	}
 	return {
 		delivered(topic: string, sender: string, receipt: string, kind: ReplyOffer, now: number) {
 			if (!/^[1-9]\d*$/u.test(receipt)) return
-			for (const [key, offer] of pending) if (now - offer.at >= ttl) pending.delete(key)
-			pending.delete(topic)
-			pending.set(topic, { kind, sender, receipt, at: now })
+			prune(now)
+			const key = offerKey(topic, sender)
+			pending.delete(key)
+			pending.set(key, { kind, sender, receipt, at: now })
 			if (pending.size > 128) pending.delete(pending.keys().next().value!)
 		},
 		take(topic: string, sender: string, text: string, replyTo: number | undefined, now: number) {
-			const offer = pending.get(topic)
-			pending.delete(topic)
+			prune(now)
+			const key = offerKey(topic, sender)
+			const offer = pending.get(key)
+			pending.delete(key)
 			if (
 				!offer ||
 				offer.sender !== sender ||
-				now < offer.at ||
-				now - offer.at >= ttl ||
 				(replyTo !== undefined && String(replyTo) !== offer.receipt)
 			)
 				return
@@ -84,7 +90,10 @@ export function createReplyOffers() {
 			return acceptance.test(text.trim()) ? offer.kind : undefined
 		},
 		clear(topic: string) {
-			pending.delete(topic)
+			const prefix = `${topic}\0`
+			for (const key of pending.keys()) {
+				if (key.startsWith(prefix)) pending.delete(key)
+			}
 		},
 	}
 }

@@ -33,7 +33,7 @@ it("keeps a ping separate from a past topic, and a sticker separate from a reque
 it("nudges only repeated commentary in the current room, without putting user text in the prompt", () => {
 	const input = {
 		text: "я потом гляну",
-		recent: ["значит секрет", "зато секрет"],
+		recent: ["значит секрет", "зато секрет", "тогда секрет"],
 		directed: false,
 		plain: true,
 		reactionOnly: false,
@@ -42,10 +42,16 @@ it("nudges only repeated commentary in the current room, without putting user te
 	assert.match(hint, /попроще/u)
 	assert.doesNotMatch(hint, /секрет|потом гляну/u)
 	assert.equal(conversationRhythm({ ...input, recent: ["ага", "мне понравилось"] }), undefined)
+	assert.equal(
+		conversationRhythm({ ...input, recent: ["значит секрет", "зато секрет"] }),
+		undefined,
+	)
 	assert.match(
 		conversationRhythm({
 			...input,
-			recent: Array(3).fill("сначала здесь было много слов, и потом ещё больше"),
+			recent: Array(4).fill(
+				"сначала здесь было много слов, и потом ещё больше, а затем ещё немного и ещё чуть-чуть подробностей про всё вокруг",
+			),
 		})!,
 		/попроще/u,
 	)

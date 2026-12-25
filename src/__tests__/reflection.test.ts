@@ -166,7 +166,6 @@ it("develops independent interests, explores a related topic, and remembers a re
 	assert.equal(store.interest(group, now()), undefined)
 	assert.equal(read(store, "что на ужин"), undefined)
 	assert.match(read(store, "что тебе нравится", dm, 12) ?? "", /аниме.*нравится/u)
-	send(store, "я не люблю второстепенных героев", 13, dm, undefined, 2000)
 	assert.equal(store.interest(dm, now(day)), "саундтреки")
 	send(store, "я теперь не люблю аниме", 14, dm, undefined, day + 1000)
 	assert.equal(store.interest(dm, now(day + 2000)), undefined)

@@ -1,5 +1,6 @@
 import { Api, TelegramClient } from "telegram"
 import { LogLevel } from "telegram/extensions/Logger.js"
+import { MTProtoSender } from "telegram/network/MTProtoSender.js"
 import { StringSession } from "telegram/sessions/index.js"
 
 import type { PluginConfig } from "./config.js"
@@ -11,6 +12,64 @@ import {
 	throwIfAborted,
 } from "./lifecycle.js"
 
+let gramJsSafetyPatched = false
+
+function installGramJsSafetyPatch(): void {
+	if (gramJsSafetyPatched) return
+	gramJsSafetyPatched = true
+	const proto = MTProtoSender.prototype as unknown as {
+		_handleRPCResult: (
+			this: {
+				_pendingState?: {
+					getAndDelete?: (id: unknown) => { reject?: (err: unknown) => void } | undefined
+				}
+			},
+			message: { obj?: { body?: unknown; error?: unknown; reqMsgId?: unknown } },
+		) => void
+		_handleContainer: (
+			this: {
+				_processMessage: (msg: unknown) => Promise<void>
+				_log?: { debug?: (m: string) => void }
+			},
+			message: { obj?: { messages?: unknown[] } },
+		) => Promise<void>
+	}
+	const originalHandleRpc = proto._handleRPCResult
+	if (typeof originalHandleRpc === "function") {
+		proto._handleRPCResult = function patchedHandleRPCResult(message) {
+			const result = message?.obj
+			if (!result) return
+			if (!result.error && (!(result.body instanceof Uint8Array) || result.body.byteLength < 4)) {
+				const pending = this._pendingState?.getAndDelete?.(result.reqMsgId)
+				pending?.reject?.(new Error("Empty or truncated MTProto RPC result body"))
+				return
+			}
+			return originalHandleRpc.call(this, message)
+		}
+	}
+	const originalHandleContainer = proto._handleContainer
+	if (typeof originalHandleContainer === "function") {
+		proto._handleContainer = async function patchedHandleContainer(
+			this: {
+				_processMessage: (msg: unknown) => Promise<void>
+				_log?: { debug?: (m: string) => void }
+			},
+			message,
+		) {
+			const items = message?.obj?.messages
+			if (!Array.isArray(items)) return
+			for (const innerMessage of items) {
+				try {
+					await this._processMessage(innerMessage)
+				} catch {
+					// Already rejected to the pending RPC caller if applicable.
+					// Keep processing remaining messages in the container.
+				}
+			}
+		}
+	}
+}
+
 export interface ClientLogger {
 	info?: (message: string) => void
 	warn?: (message: string) => void
@@ -20,6 +79,7 @@ export interface ClientLogger {
 interface PendingConnection {
 	client: TelegramClient
 	promise: Promise<TelegramClient>
+	waiters: number
 }
 
 const clients = new Map<string, TelegramClient>()
@@ -79,6 +139,7 @@ async function withinDeadline<T>(promise: Promise<T>, timeoutMs: number): Promis
 			resolve(value)
 		}
 		const timer = setTimeout(() => finish(undefined), timeoutMs)
+		timer.unref?.()
 		promise.then(
 			(value) => finish(value),
 			() => finish(undefined),
@@ -142,9 +203,17 @@ export async function createTelegramClient(
 		}
 
 		const pending = pendingConnections.get(key)
-		if (pending) return await raceWithAbort(pending.promise, options.signal)
+		if (pending) {
+			pending.waiters += 1
+			try {
+				return await raceWithAbort(pending.promise, options.signal)
+			} finally {
+				pending.waiters -= 1
+			}
+		}
 	}
 
+	installGramJsSafetyPatch()
 	const session = new StringSession(config.sessionString)
 	const retries = clampConnectionRetries(config.connectionRetries)
 	const client = new TelegramClient(session, config.apiId, config.apiHash, {
@@ -152,11 +221,11 @@ export async function createTelegramClient(
 		reconnectRetries: retries,
 		retryDelay: 1000,
 		autoReconnect: true,
-		useWSS: true,
+		useWSS: false,
 	})
 
 	const promise = connectClient(client, key, options.log)
-	const entry: PendingConnection = { client, promise }
+	const entry: PendingConnection = { client, promise, waiters: 1 }
 	if (reuseExisting) pendingConnections.set(key, entry)
 
 	try {
@@ -171,13 +240,18 @@ export async function createTelegramClient(
 		}
 		return connected
 	} catch (error) {
-		if (reuseExisting && pendingConnections.get(key) === entry) pendingConnections.delete(key)
-		ephemeralClients.delete(client)
-		await destroyClient(client)
+		entry.waiters -= 1
+		if (entry.waiters <= 0) {
+			if (reuseExisting && pendingConnections.get(key) === entry) pendingConnections.delete(key)
+			ephemeralClients.delete(client)
+			await destroyClient(client)
+		}
 		if (isAbortError(error)) throw error
 		throw error
 	} finally {
-		if (pendingConnections.get(key) === entry) pendingConnections.delete(key)
+		if (entry.waiters <= 0 && pendingConnections.get(key) === entry) pendingConnections.delete(key)
+		else if (clients.get(key) === client && pendingConnections.get(key) === entry)
+			pendingConnections.delete(key)
 	}
 }
 

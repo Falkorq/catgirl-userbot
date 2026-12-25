@@ -1,6 +1,6 @@
 import type { PluginConfig, PriorityRole } from "./config.js"
 
-const names = { owner: "владелец", reviewer: "Куратор", moderator: "Модератор" } as const
+const names = { owner: "Юи (владелец)", reviewer: "Куратор", moderator: "Модератор" } as const
 
 export function priorityRole(
 	config: PluginConfig,

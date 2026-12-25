@@ -4,6 +4,7 @@ import type { TelegramClient } from "telegram"
 import { Api } from "telegram"
 import type { PluginConfig } from "./config.js"
 import { throwIfAborted } from "./lifecycle.js"
+import { extractInboundMedia } from "./media.js"
 import { formatTelegramText } from "./telegram-format.js"
 
 export interface SendTextOptions {
@@ -230,6 +231,8 @@ export async function downloadMediaBuffer(
 ): Promise<Buffer | undefined> {
 	try {
 		if (!message.media) return undefined
+		const attachment = extractInboundMedia(message)
+		if (attachment?.fileSize !== undefined && attachment.fileSize > maxBytes) return undefined
 		const result = await client.downloadMedia(message)
 		if (!result) return undefined
 		const buffer = typeof result === "string" ? await readFile(result) : result

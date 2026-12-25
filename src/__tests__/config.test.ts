@@ -104,6 +104,8 @@ describe("config", () => {
 			participationThreshold: 0.55,
 			enabled: true,
 			allowFrom: undefined,
+			ignoredUsers: undefined,
+			autoMuteOnWarns: undefined,
 			systemPrompt: undefined,
 			mentionPatterns: undefined,
 		})
@@ -347,5 +349,31 @@ describe("command authorization", () => {
 			isCommandAuthorized({ commands: { allowFrom: {} } }, "1234567890", "telegram-userbot"),
 			false,
 		)
+	})
+
+	it("supports ignoredUsers, autoMuteOnWarns and publication prompt", () => {
+		const config = resolveConfig({
+			...baseRaw,
+			groupPolicy: "open",
+			groups: {
+				"-1002449787245": {
+					ignoredUsers: ["7450956896"],
+					autoMuteOnWarns: false,
+				},
+			},
+			publications: [
+				{
+					id: "-1002095298555",
+					handle: "serophitox",
+					style: "main",
+					automatic: true,
+					prompt: "  только короткий подкол подписчиков  ",
+				},
+			],
+		})
+		assert.equal(isGroupSenderAllowed(config, "-1002449787245", "7450956896"), false)
+		assert.equal(isGroupSenderAllowed(config, "-1002449787245", "803489862"), true)
+		assert.equal(getGroupConfig(config, "-1002449787245").autoMuteOnWarns, false)
+		assert.equal(config.publications?.[0]?.prompt, "только короткий подкол подписчиков")
 	})
 })

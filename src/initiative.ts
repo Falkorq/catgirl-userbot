@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { createHash } from "node:crypto"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { writeJsonAtomic } from "./atomic-write.js"
 import { localHour } from "./character.js"
 import { isChatAllowed, isGroupSenderAllowed, type PluginConfig } from "./config.js"
 import type { Choice, Opening } from "./initiative-model.js"
@@ -27,6 +28,59 @@ type Receipt = {
 	status: Status
 	url?: string
 	fingerprint: string
+	words?: string[]
+}
+const ownStopwords = new Set([
+	"если",
+	"когда",
+	"просто",
+	"вообще",
+	"кстати",
+	"почему",
+	"можно",
+	"нужно",
+	"сейчас",
+	"очень",
+	"всегда",
+	"потом",
+	"тоже",
+	"типа",
+	"вроде",
+	"прям",
+	"такой",
+	"такая",
+	"такое",
+	"такие",
+	"чтобы",
+	"будто",
+	"кажется",
+	"знаешь",
+	"думаю",
+])
+function contentWords(text: string): string[] {
+	const seen = new Set<string>()
+	const out: string[] = []
+	for (const match of text.toLowerCase().matchAll(/[a-zа-яё]{4,}/giu)) {
+		const word = match[0]
+		if (ownStopwords.has(word) || seen.has(word)) continue
+		seen.add(word)
+		out.push(word)
+		if (out.length >= 16) break
+	}
+	return out
+}
+function hasTopicOverlap(words: string[], prev: string[]): boolean {
+	if (words.length < 2 || prev.length < 2) return false
+	let overlap = 0
+	for (const w of words) {
+		if (
+			prev.some(
+				(p) => p === w || (w.length >= 5 && p.length >= 5 && w.slice(0, 5) === p.slice(0, 5)),
+			)
+		)
+			overlap++
+	}
+	return overlap / Math.min(words.length, prev.length) > 0.45
 }
 type Ledger = {
 	version: 1
@@ -114,6 +168,8 @@ function validateLedger(data: Ledger): Ledger {
 				Number.isSafeInteger(r.at) &&
 				typeof r.chat === "string" &&
 				typeof r.fingerprint === "string" &&
+				(r.words === undefined ||
+					(Array.isArray(r.words) && r.words.every((w) => typeof w === "string"))) &&
 				["sent", "pending", "skipped", "unknown", "failed"].includes(r.status),
 		) ||
 		!Array.isArray(data.searches) ||
@@ -147,24 +203,27 @@ export async function openAutonomy(o: Options) {
 	}
 	const now = () => o.now?.() ?? new Date()
 	const rev = new Map<string, number>()
-	let halted = false,
+	const BACKOFF_MS = [15 * minute, 60 * minute, 3 * hour]
+	let haltUntil = 0,
+		consecutiveFailures = 0,
 		running: Promise<void> | undefined,
 		tail = Promise.resolve()
+	const isHaltedNow = () => now().getTime() < haltUntil
+	function tripBackoff(phase: string) {
+		const delay = BACKOFF_MS[Math.min(consecutiveFailures, BACKOFF_MS.length - 1)]
+		consecutiveFailures += 1
+		haltUntil = now().getTime() + delay
+		o.onError?.(phase)
+	}
 	function save() {
-		const snapshot = JSON.stringify(state)
-		tail = tail.then(async () => {
-			await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-			const temp = `${path}.${randomUUID()}.tmp`
-			try {
-				await writeFile(temp, snapshot, { mode: 0o600 })
-				await rename(temp, path)
-			} finally {
-				await rm(temp, { force: true }).catch(() => {})
-			}
-		})
+		const snapshot = structuredClone(state)
+		tail = tail
+			.catch(() => {})
+			.then(async () => {
+				await writeJsonAtomic(path, snapshot, { dirMode: 0o700, spaces: 0 })
+			})
 		void tail.catch(() => {
-			if (!halted) o.onError?.("storage")
-			halted = true
+			if (!isHaltedNow()) tripBackoff("storage")
 		})
 		return tail
 	}
@@ -191,7 +250,7 @@ export async function openAutonomy(o: Options) {
 	}
 	function allowed(s: Scope) {
 		return (
-			!halted &&
+			!isHaltedNow() &&
 			!o.signal.aborted &&
 			autonomyAllowed(o.config, s) &&
 			!state.paused.includes(s.chatId) &&
@@ -283,9 +342,20 @@ export async function openAutonomy(o: Options) {
 							n.at >= when &&
 							(sameSubject(n.text, text) || (!!n.topic && n.topic === o.newsTopic(text)?.id)),
 					)
+				const noteKeyFor = (n: { kind: string; text: string }) =>
+					hash(
+						person(target),
+						target.threadId,
+						n.kind === "plan" ? "plan" : n.kind === "joke" ? "joke" : "interest",
+						n.text,
+					)
 				const note = [...recent]
 					.sort((a, b) => b.at - a.at)
 					.filter((n) => !n.quiet && !negativePreference(n.text) && !muted(n.text, n.at))
+					.filter((n) => {
+						const nk = noteKeyFor(n)
+						return !history.some((r) => r.key === nk) && !state.seen[nk]
+					})
 					.find(
 						(n) =>
 							(n.kind === "plan" &&
@@ -375,7 +445,7 @@ export async function openAutonomy(o: Options) {
 	async function work() {
 		const date = now(),
 			at = date.getTime()
-		if (halted || o.signal.aborted || !o.config.autonomy.enabled || !awake(date)) return
+		if (isHaltedNow() || o.signal.aborted || !o.config.autonomy.enabled || !awake(date)) return
 		state.receipts = state.receipts.filter((r) => at - r.at < 90 * day)
 		state.searches = state.searches.filter((t) => moscowDay(t) >= moscowDay(at))
 		for (const [k, v] of Object.entries(state.seen)) if (at - v >= 30 * day) delete state.seen[k]
@@ -402,7 +472,11 @@ export async function openAutonomy(o: Options) {
 			const draft = await o.prepareEdition?.(chat, at)
 			if (!draft || !current()) return
 			target.edition = draft
-			opening.edition = { style: draft.style, topic: draft.topic }
+			opening.edition = {
+				style: draft.style,
+				topic: draft.topic,
+				...(draft.prompt ? { prompt: draft.prompt } : {}),
+			}
 		}
 		const search = o.config.backgroundSearch
 		const topic = choice.topic
@@ -423,6 +497,22 @@ export async function openAutonomy(o: Options) {
 				opening.news = news
 			}
 		}
+		if (opening.reason === "own") {
+			const themes: string[] = []
+			for (const r of [...state.receipts].reverse()) {
+				if (
+					r.reason !== "own" ||
+					r.status === "skipped" ||
+					at - r.at >= 7 * day ||
+					!r.words?.length
+				)
+					continue
+				const theme = r.words.slice(0, 3).join(" ")
+				if (theme && !themes.includes(theme)) themes.push(theme)
+				if (themes.length >= 8) break
+			}
+			if (themes.length) opening.recentThemes = themes
+		}
 		const output = await o.decide(opening)
 		if (output.kind === "silence" || !current()) return
 		const fingerprint = hash(
@@ -434,6 +524,20 @@ export async function openAutonomy(o: Options) {
 			)
 		)
 			return
+		const ownWords =
+			opening.reason === "own" && output.kind === "text" ? contentWords(output.text) : undefined
+		if (
+			ownWords?.length &&
+			state.receipts.some(
+				(r) =>
+					r.reason === "own" &&
+					r.status !== "skipped" &&
+					at - r.at < 7 * day &&
+					r.words?.length &&
+					hasTopicOverlap(ownWords, r.words),
+			)
+		)
+			return
 		const receipt: Receipt = {
 			chat,
 			reason: opening.reason,
@@ -442,6 +546,7 @@ export async function openAutonomy(o: Options) {
 			status: "pending",
 			url: opening.news?.url,
 			fingerprint,
+			...(ownWords?.length ? { words: ownWords } : {}),
 		}
 		state.receipts.push(receipt)
 		if (opening.reason === "introduction") add(state.introduced, chat)
@@ -459,18 +564,20 @@ export async function openAutonomy(o: Options) {
 				state.introduced = state.introduced.filter((id) => id !== chat)
 		}
 		await save()
-		if (receipt.status === "sent") o.onSent?.(target, output)
+		if (receipt.status === "sent") {
+			consecutiveFailures = 0
+			haltUntil = 0
+			o.onSent?.(target, output)
+		}
 		if (receipt.status === "unknown" || receipt.status === "failed") {
-			halted = true
-			o.onError?.(receipt.status)
+			tripBackoff(receipt.status)
 		}
 	}
 	function tick() {
 		if (!running)
 			running = work()
 				.catch(() => {
-					halted = true
-					o.onError?.("planner")
+					tripBackoff("planner")
 				})
 				.finally(() => {
 					running = undefined
@@ -485,7 +592,7 @@ export async function openAutonomy(o: Options) {
 			await running
 			await save()
 		},
-		isHalted: () => halted,
+		isHalted: () => isHaltedNow(),
 		isRoomPaused: (chatId: string) => state.paused.includes(chatId),
 	}
 }

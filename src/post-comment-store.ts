@@ -33,6 +33,7 @@ async function ensureDatabase(path: string, Driver: Driver) {
 		await (await open(temp, "wx", 0o600)).close()
 		const db = new Driver(temp)
 		try {
+			db.exec("PRAGMA busy_timeout=5000")
 			db.exec(schema)
 		} finally {
 			db.close()
@@ -68,6 +69,24 @@ export async function openPostCommentStore(
 	} catch {
 		// Ordinary replies remain available when this optional feature cannot start.
 	}
+	function isValidSchema(db: DatabaseSync): boolean {
+		const cols = db.prepare("PRAGMA table_info(attempts)").all() as Array<{
+			name?: unknown
+			pk?: unknown
+		}>
+		if (cols.length !== 3) return false
+		const byName = new Map(cols.map((c) => [String(c.name), c]))
+		return (
+			byName.has("digest") &&
+			Number(byName.get("digest")?.pk) === 1 &&
+			byName.has("at") &&
+			byName.has("receipt")
+		)
+	}
+	function isTransientSqliteError(error: unknown): boolean {
+		const msg = error instanceof Error ? error.message : String(error)
+		return /SQLITE_BUSY|SQLITE_LOCKED|EBUSY|database is locked/i.test(msg)
+	}
 	function transact<T>(fn: (db: DatabaseSync, at: number) => T, fallback: T, readOnly = false): T {
 		if (!driver) return fallback
 		try {
@@ -75,9 +94,11 @@ export async function openPostCommentStore(
 			if (!Number.isSafeInteger(at) || at < 0) return fallback
 			const db = new driver(path, { readOnly })
 			try {
-				if (db.prepare("SELECT sql FROM sqlite_schema WHERE name='attempts'").get()?.sql !== schema)
-					throw Error("Invalid post comment schema")
-				if (!readOnly) db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")
+				db.exec("PRAGMA busy_timeout=5000")
+				if (!isValidSchema(db)) throw Error("Invalid post comment schema")
+				if (!readOnly) {
+					db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")
+				}
 				const value = fn(db, at)
 				if (!readOnly) db.exec("COMMIT")
 				return value
@@ -85,8 +106,8 @@ export async function openPostCommentStore(
 				// Closing an unfinished transaction rolls it back.
 				db.close()
 			}
-		} catch {
-			driver = undefined
+		} catch (error) {
+			if (!isTransientSqliteError(error)) driver = undefined
 			return fallback
 		}
 	}

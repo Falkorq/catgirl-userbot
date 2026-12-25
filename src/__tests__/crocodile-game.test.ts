@@ -300,8 +300,8 @@ it("ignores wrong or failed providers and discards any response after cancellati
 	const clue = "пушистый зверь"
 	for (const patch of [
 		{ agentId: "other" },
-		{ provider: "other" },
-		{ model: "other" },
+		{ provider: "" },
+		{ model: "" },
 		{ stopReason: "error" as const },
 		{ execution: { mode: "isolated-agent-runtime", owner: { kind: "cli", id: "other" } } } as const,
 	]) {

@@ -5,6 +5,34 @@ import { chatIdVariants } from "./config.js"
 
 export type PeerKey = string
 
+const MAX_PEERS_PER_ACCOUNT = 2000
+
+function isNonZeroAccessHash(accessHash: unknown): boolean {
+	if (!accessHash) return false
+	if (typeof accessHash === "object" && "isZero" in accessHash) {
+		return !(accessHash as { isZero: () => boolean }).isZero()
+	}
+	try {
+		return BigInt(String(accessHash)) !== 0n
+	} catch {
+		return false
+	}
+}
+
+export function hasValidAccessHash(peer: Api.TypeInputPeer): boolean {
+	if (peer instanceof Api.InputPeerUser) return isNonZeroAccessHash(peer.accessHash)
+	if (peer instanceof Api.InputPeerChannel) return isNonZeroAccessHash(peer.accessHash)
+	return true
+}
+
+function sameSignChatIdVariants(chatId: string): string[] {
+	const trimmed = chatId.trim()
+	const isNegative = trimmed.startsWith("-")
+	return chatIdVariants(chatId).filter((variant) =>
+		isNegative ? variant.startsWith("-") : !variant.startsWith("-"),
+	)
+}
+
 /**
  * Per-account InputPeer cache. Access hashes are account-bound and must never be
  * shared between Telegram accounts.
@@ -21,17 +49,38 @@ export class PeerCacheStore {
 		return cache
 	}
 
+	private touchSet(cache: Map<PeerKey, Api.TypeInputPeer>, key: PeerKey, peer: Api.TypeInputPeer) {
+		if (!hasValidAccessHash(peer)) return
+		if (cache.has(key)) cache.delete(key)
+		cache.set(key, peer)
+		while (cache.size > MAX_PEERS_PER_ACCOUNT) {
+			const oldest = cache.keys().next().value
+			if (oldest === undefined) break
+			cache.delete(oldest)
+		}
+	}
+
 	get(accountId: string, peerKey: string): Api.TypeInputPeer | undefined {
-		return this.cacheFor(accountId).get(peerKey)
+		const cache = this.cacheFor(accountId)
+		const peer = cache.get(peerKey)
+		if (!peer) return undefined
+		if (!hasValidAccessHash(peer)) {
+			cache.delete(peerKey)
+			return undefined
+		}
+		cache.delete(peerKey)
+		cache.set(peerKey, peer)
+		return peer
 	}
 
 	set(accountId: string, peerKey: string, peer: Api.TypeInputPeer): void {
-		this.cacheFor(accountId).set(peerKey, peer)
+		this.touchSet(this.cacheFor(accountId), peerKey, peer)
 	}
 
 	setForChat(accountId: string, chatId: string, peer: Api.TypeInputPeer): void {
+		if (!hasValidAccessHash(peer)) return
 		const cache = this.cacheFor(accountId)
-		for (const variant of chatIdVariants(chatId)) cache.set(variant, peer)
+		for (const variant of sameSignChatIdVariants(chatId)) this.touchSet(cache, variant, peer)
 	}
 
 	clear(accountId: string): void {
@@ -89,21 +138,29 @@ export async function resolveHistoryPeer(
 export function selectMessagePeer(message: Api.Message): Api.TypeInputPeer | undefined {
 	const isGroup = isGroupPeer(message)
 	const inputChat = (message as { inputChat?: Api.TypeInputPeer }).inputChat
-	if (inputChat) return inputChat
+	if (inputChat && hasValidAccessHash(inputChat)) return inputChat
 
 	const inputSender = (message as { inputSender?: Api.TypeInputPeer }).inputSender
-	if (!isGroup && inputSender) return inputSender
+	if (!isGroup && inputSender && hasValidAccessHash(inputSender)) return inputSender
 
 	if (!isGroup) {
 		const sender = message.sender
-		if (sender instanceof Api.User && sender.accessHash) {
-			return new Api.InputPeerUser({ userId: sender.id, accessHash: sender.accessHash })
+		if (
+			sender instanceof Api.User &&
+			!(sender as { min?: boolean }).min &&
+			isNonZeroAccessHash(sender.accessHash)
+		) {
+			return new Api.InputPeerUser({ userId: sender.id, accessHash: sender.accessHash! })
 		}
 	}
 
 	const chat = message.chat
-	if (chat instanceof Api.Channel && chat.accessHash) {
-		return new Api.InputPeerChannel({ channelId: chat.id, accessHash: chat.accessHash })
+	if (
+		chat instanceof Api.Channel &&
+		!(chat as { min?: boolean }).min &&
+		isNonZeroAccessHash(chat.accessHash)
+	) {
+		return new Api.InputPeerChannel({ channelId: chat.id, accessHash: chat.accessHash! })
 	}
 	if (chat instanceof Api.Chat) {
 		return new Api.InputPeerChat({ chatId: chat.id })
@@ -125,7 +182,7 @@ export function cacheMessagePeer(accountId: string, chatId: string, message: Api
 
 export function peerKeyCandidates(chatId: string): Array<string | number> {
 	const candidates = new Set<string | number>()
-	for (const variant of chatIdVariants(chatId)) {
+	for (const variant of sameSignChatIdVariants(chatId)) {
 		candidates.add(variant)
 		if (/^-?\d+$/.test(variant)) {
 			const numeric = Number(variant)

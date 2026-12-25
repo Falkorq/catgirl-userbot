@@ -29,7 +29,8 @@ describe("group id normalization", () => {
 	it("generates numeric resolution candidates", () => {
 		const candidates = peerKeyCandidates("-1001234567890")
 		assert.equal(candidates.includes("-1001234567890"), true)
-		assert.equal(candidates.includes("1234567890"), true)
+		assert.equal(candidates.includes("-1234567890"), true)
+		assert.equal(candidates.includes("1234567890"), false)
 		assert.equal(candidates.includes(-1001234567890), true)
 	})
 })
@@ -68,8 +69,9 @@ describe("group peer routing", () => {
 		const peer = selectMessagePeer(message)
 		assert.ok(peer)
 		store.setForChat("account", "-10042", peer)
-		assert.equal(store.get("account", "42"), peer)
+		assert.equal(store.get("account", "-42"), peer)
 		assert.equal(store.get("account", "-10042"), peer)
+		assert.equal(store.get("account", "42"), undefined)
 	})
 
 	it("cacheMessagePeer uses the current account cache", () => {

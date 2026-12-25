@@ -1,8 +1,9 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
+import { writeJsonAtomic } from "./atomic-write.js"
 import {
 	type Character,
 	characterHint,
@@ -279,10 +280,7 @@ export async function loadYukiState(
 }
 
 export async function saveYukiState(path: string, state: YukiState): Promise<void> {
-	await mkdir(dirname(path), { recursive: true })
-	const tempPath = `${path}.tmp`
-	await writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, "utf8")
-	await rename(tempPath, path)
+	await writeJsonAtomic(path, state, { spaces: 2, trailingNewline: true })
 }
 
 function createDefaultChatState(now: Date): YukiChatState {

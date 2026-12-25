@@ -63,8 +63,10 @@ it("consumes an offer once, bound to the same topic, sender, receipt and four mi
 	assert.equal(book.take("b:2", "7", "ок", undefined, 121), undefined)
 	assert.equal(book.take("a:2", "7", "ок", 27, 122), "lookup")
 	assert.equal(book.take("a:2", "7", "ок", 27, 123), undefined)
+	arm()
+	assert.equal(book.take("a:2", "8", "ок", 27, 200), undefined)
+	assert.equal(book.take("a:2", "7", "ок", 27, 201), "lookup")
 	for (const [sender, answer, reply, at] of [
-		["8", "ок", 27, 200],
 		["7", "ок", 17, 200],
 		["7", "ок", 27, 99],
 		["7", "ок", 27, 240100],

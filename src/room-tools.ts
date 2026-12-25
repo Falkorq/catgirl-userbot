@@ -95,17 +95,7 @@ function exactRoom(value: unknown, chatId: string) {
 function canonical(key: string, action: string) {
 	if (key === "q" && action === "search-messages") return "query"
 	if (!Object.hasOwn(aliases, key)) return key
-	// The custom download and moderation handlers accept different aliases
-	// than the MCP catalog. Do not pretend an ignored parameter was applied.
-	if (
-		key === "chat_id" &&
-		(!Object.hasOwn(moderation, action) ||
-			["delete-message", "kick-user", "unban-user"].includes(action))
-	)
-		return
-	if (action === "download-file" && (key === "peer" || key === "msgId")) return
 	if (action === "check-profile-marker") return
-	if (aliases[key] === "userId" && (action === "kick-user" || action === "unban-user")) return
 	return aliases[key]
 }
 

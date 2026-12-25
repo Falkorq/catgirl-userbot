@@ -137,8 +137,17 @@ export function extractInboundMedia(message: Api.Message): MediaAttachment | und
 			fileName = undefined
 		}
 		const mimeType = doc.mimeType || undefined
-		if (type === "document" && /^video\/(?:mp4|quicktime|x-m4v)$/iu.test(mimeType ?? ""))
+		if (
+			type === "document" &&
+			/^video\/(?:mp4|quicktime|x-m4v|webm|x-matroska)$/iu.test(mimeType ?? "")
+		)
 			type = "video"
+		if (
+			type === "document" &&
+			!sticker &&
+			/^image\/(?:jpeg|jpg|png|webp|bmp|avif)$/iu.test(mimeType ?? "")
+		)
+			type = "photo"
 		const animation =
 			!sticker &&
 			(mimeType === "image/gif" ||

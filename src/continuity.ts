@@ -39,10 +39,32 @@ export function hobbyTopic(text: string): HobbyTopic | undefined {
 	if (hits.length === 1) return hits[0]
 }
 
-const optOut = (text: string) =>
-	/(?:^|[^\p{L}])(?:не (?:надо |нужно )?(?:запоминай|запоминать|сохраняй|сохранять|напоминай|напоминать)|не (?:вспоминай|возвращайся к этому)|хватит напоминать|больше не напоминай|не хочу (?:об этом|это обсуждать)|закрыли тему|отстань|отвали|(?<!не )забудь)(?!\p{L})/u.test(
-		norm(text),
+const optOut = (text: string) => {
+	const t = norm(text)
+	if (
+		/(?:^|[^\p{L}])(?:не (?:вспоминай|возвращайся к этому)|хватит напоминать|больше не напоминай|не хочу (?:об этом|это обсуждать)|закрыли тему|отстань|отвали)(?!\p{L})/u.test(
+			t,
+		)
 	)
+		return true
+	if (/(?:^|[^\p{L}])правило\s+не\s+(?:надо|нужно)\s+(?:запоминать|сохранять)(?!\p{L})/u.test(t))
+		return false
+	if (/(?:^|[^\p{L}])про\s+\S+\s+не\s+(?:надо\s+|нужно\s+)?напомина(?:й|ть)(?!\p{L})/u.test(t))
+		return false
+	if (
+		/(?:^|[^\p{L}])(?:не (?:надо |нужно )?(?:меня |это )?(?:запоминай|запоминать|сохраняй|сохранять)|не (?:надо |нужно )?(?:мне )?(?:напоминай|напоминать))(?!\p{L})/u.test(
+			t,
+		)
+	)
+		return true
+	const forgetMatch = /(?:^|[^\p{L}])(?<!не )забудь(?!\p{L})(?:\s+про\s+(\S+))?/u.exec(t)
+	if (!forgetMatch) return false
+	const target = forgetMatch[1]
+	if (!target) return true
+	return /^(?:эт[оу]|вс[её]|меня|мо[июе]|план|аниме|кино|игр|манг|книг|музык|рисов|программиров)/u.test(
+		target,
+	)
+}
 export function declinesContinuity(text: string): boolean {
 	if (quotedOrCommand(text)) return false
 	return (

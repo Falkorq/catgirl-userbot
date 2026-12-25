@@ -261,6 +261,33 @@ it("links a group plan only to its own author and thread and respects opt-outs",
 	assert.equal(initiativeCommand("можешь снова писать первой"), "resume")
 	assert.equal(initiativeCommand("он сказал «не пиши первой»"), undefined)
 })
+
+it("skips overlapping own initiatives across different chats within 7 days", async (t) => {
+	const { options, config, clock, sent, decisions, contact } = await setup(t)
+	config.autonomy.chats = ["-101", "-102"]
+	contact("-101", "21").lastAt = ten - 8 * hour
+	contact("-102", "22").lastAt = ten - 8 * hour
+	options.ownInterest = () => undefined
+	let reply = "второстепенные герои аниме часто интереснее главных персонажей"
+	options.decide = async (opening) => {
+		decisions.push(opening)
+		return { kind: "text", text: reply }
+	}
+	const a = await openAutonomy(options)
+	await a.tick()
+	assert.equal(sent.length, 1)
+	clock.at += 3 * hour
+	// Same topic worded slightly differently in the second chat -> must be skipped
+	reply = "часто второстепенные герои аниме оказываются интереснее главных"
+	await a.tick()
+	assert.equal(sent.length, 1)
+	assert.ok(decisions.at(-1)?.recentThemes?.length)
+	// Completely different topic -> allowed
+	clock.at += 3 * hour
+	reply = "ночью внезапно хочется пересобрать плейлист для прогулок"
+	await a.tick()
+	assert.equal(sent.length, 2)
+})
 it("caps search on silent choices too and persists the budget", async (t) => {
 	const { options, clock, contact, config, searches } = await setup(t)
 	config.autonomy.chats = ["7", "8", "9", "10", "11"]

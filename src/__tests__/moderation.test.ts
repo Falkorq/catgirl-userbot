@@ -516,6 +516,9 @@ describe("moderation restrict specs and help text", () => {
 		assert.equal(normalizeModerationActionName("telegram-warn"), "warn")
 		assert.equal(normalizeModerationActionName("unwarn"), "clear-warn")
 		assert.equal(normalizeModerationActionName("BAN-USER"), "ban-user")
+		assert.equal(normalizeModerationActionName("mute_user"), "mute-user")
+		assert.equal(normalizeModerationActionName("delete_message"), "delete-message")
+		assert.equal(normalizeModerationActionName("timed_ban_user"), "timed-ban-user")
 	})
 
 	it("describes the scoped surface and injected group note", () => {

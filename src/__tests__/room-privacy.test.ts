@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import entry from "../index.js"
 import { moderationTurn } from "../moderation-turn.js"
-import { guardRoomPrivacy } from "../room-privacy.js"
+import { guardRoomPrivacy, normalizeMessageReadParams } from "../room-privacy.js"
 
 const channel = "telegram-userbot"
 const base = "agent:userbot:telegram-userbot:"
@@ -56,8 +56,6 @@ it("blocks global diaries including deferred tools and fails closed on mismatche
 			"read",
 			"write",
 			"apply_patch",
-			"memory_search",
-			"memory_get",
 			"sessions_history",
 			"sessions_list",
 			"sessions_send",
@@ -67,6 +65,21 @@ it("blocks global diaries including deferred tools and fails closed on mismatche
 			for (const e of [cmd(tool, { path: "MEMORY.md" }), nested(tool, { path: "MEMORY.md" })])
 				assert.equal((await guardRoomPrivacy(e, ctx, cfg))?.block, true, tool)
 		}
+	}
+	// Shared memory_search / memory_get stay blocked in mismatched/unverified rooms
+	for (const badCtx of [
+		{ ...owner, sessionKey: `${base}direct:8` },
+		{ ...owner, requester: undefined },
+		{ ...owner, requester: { ...owner.requester, accountId: "other" } },
+	]) {
+		assert.equal(
+			(await guardRoomPrivacy(cmd("memory_search", { query: "лапка" }), badCtx, cfg))?.block,
+			true,
+		)
+		assert.equal(
+			(await guardRoomPrivacy(cmd("memory_get", { path: "MEMORY.md" }), badCtx, cfg))?.block,
+			true,
+		)
 	}
 	assert.equal(await guardRoomPrivacy(nested("exec"), owner, cfg), undefined)
 	assert.equal(await guardRoomPrivacy(cmd("read", { path: "MEMORY.md" }), owner, cfg), undefined)
@@ -307,4 +320,158 @@ it("registers the privacy guard and restores only a scoped staff surface via the
 		}),
 		/Moderation disabled/,
 	)
+})
+
+it("normalizes targetless retrieval actions to exact current chatId and clears forbidden keys", () => {
+	const direct = normalizeMessageReadParams(
+		cmd("message", { action: "search", query: "привет", target: "group:-42", to: "-42" }),
+		room,
+	)
+	assert.ok(direct)
+	assert.equal(direct.params.chatId, "group:-42")
+	assert.equal(direct.params.channel, channel)
+	assert.equal(direct.params.target, undefined)
+	assert.equal(direct.params.to, undefined)
+	assert.equal(Object.hasOwn(direct.params, "target"), true)
+	assert.equal(Object.hasOwn(direct.params, "to"), true)
+
+	const wrapped = normalizeMessageReadParams(
+		nested("message", { action: "download-file", messageId: "123", chat: "-42" }),
+		room,
+	)
+	assert.ok(wrapped)
+	const inner = wrapped.params.args as Record<string, unknown>
+	assert.equal(inner.chatId, "group:-42")
+	assert.equal(inner.channel, channel)
+
+	// Direct message (user chat)
+	const dm = normalizeMessageReadParams(cmd("message", { action: "search", query: "тест" }), owner)
+	assert.equal(dm?.params.chatId, "user:7")
+
+	// Cross-chat request must not be rewritten
+	assert.equal(
+		normalizeMessageReadParams(
+			cmd("message", { action: "search", query: "чужой", chat: "-43" }),
+			room,
+		),
+		undefined,
+	)
+	// Non-targetless action untouched
+	assert.equal(
+		normalizeMessageReadParams(cmd("message", { action: "read", target: "group:-42" }), room),
+		undefined,
+	)
+})
+
+it("allows skills_read only for the four whitelisted skills with no extra parameters", async () => {
+	for (const name of ["yuki-media", "yuki-research", "yuki-review", "yuki-releases"]) {
+		assert.equal(await guardRoomPrivacy(cmd("skills_read", { name }), room, cfg), undefined, name)
+		assert.equal(
+			await guardRoomPrivacy(nested("skills_read", { name }), room, cfg),
+			undefined,
+			`nested ${name}`,
+		)
+	}
+	for (const bad of [
+		{ name: "other-skill" },
+		{ name: "../MEMORY.md" },
+		{ name: "yuki-media", extra: true },
+		{},
+	]) {
+		assert.equal(
+			(await guardRoomPrivacy(nested("skills_read", bad), room, cfg))?.block,
+			true,
+			JSON.stringify(bad),
+		)
+	}
+})
+
+it("allows shared memory_search and memory_get strictly on MEMORY.md and memory/*.md", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "yuki-mem-"))
+	t.after(() => rm(dir, { force: true, recursive: true }))
+	const memCfg = config(dir)
+	const memDir = join(dir, "memory")
+	const semanticDir = join(memDir, "semantic")
+	const dreamsDir = join(memDir, ".dreams")
+	const dreamingDir = join(memDir, "dreaming")
+	const outsideDir = join(dir, "outside")
+	await mkdir(semanticDir, { recursive: true })
+	await mkdir(dreamsDir, { recursive: true })
+	await mkdir(dreamingDir, { recursive: true })
+	await mkdir(outsideDir, { recursive: true })
+	await writeFile(join(dir, "MEMORY.md"), "# Shared")
+	await writeFile(join(dir, "SOUL.md"), "# Soul")
+	await writeFile(join(outsideDir, "secret.md"), "outside")
+	await writeFile(join(memDir, "2026-12-25.md"), "shared note")
+	await writeFile(join(memDir, "notes.md"), "non-daily note")
+	await writeFile(join(semanticDir, "facts.md"), "semantic note")
+	await writeFile(join(dreamsDir, "secret.md"), "dream")
+	await writeFile(join(dreamingDir, "secret.md"), "dreaming")
+	await symlink(outsideDir, join(memDir, "sub"), process.platform === "win32" ? "junction" : "dir")
+
+	const rewrittenSearch = await guardRoomPrivacy(
+		cmd("memory_search", { query: "лапка" }),
+		room,
+		memCfg,
+	)
+	assert.ok(rewrittenSearch && "params" in rewrittenSearch)
+	assert.deepEqual(rewrittenSearch.params.sources, ["memory"])
+	assert.equal(
+		await guardRoomPrivacy(
+			nested("memory_search", { query: "лапка", sources: ["memory"] }),
+			room,
+			memCfg,
+		),
+		undefined,
+	)
+	assert.equal(
+		(
+			await guardRoomPrivacy(
+				cmd("memory_search", { query: "лапка", sources: ["sessions"] }),
+				room,
+				memCfg,
+			)
+		)?.block,
+		true,
+	)
+	assert.equal(
+		(
+			await guardRoomPrivacy(
+				cmd("memory_search", { query: "лапка", sessionKey: owner.sessionKey }),
+				room,
+				memCfg,
+			)
+		)?.block,
+		true,
+	)
+	assert.equal(
+		await guardRoomPrivacy(cmd("memory_get", { path: "MEMORY.md" }), room, memCfg),
+		undefined,
+	)
+	assert.equal(
+		await guardRoomPrivacy(cmd("memory_get", { path: "memory/2026-12-25.md" }), room, memCfg),
+		undefined,
+	)
+	assert.equal(
+		await guardRoomPrivacy(cmd("memory_get", { path: "memory/semantic/facts.md" }), room, memCfg),
+		undefined,
+	)
+	for (const badPath of [
+		"SOUL.md",
+		"USER.md",
+		"AGENTS.md",
+		"openclaw.json",
+		".yuki/state.json",
+		"memory/.dreams/secret.md",
+		"memory/dreaming/secret.md",
+		"memory/notes.md",
+		"memory/sub/secret.md",
+		"../MEMORY.md",
+	]) {
+		assert.equal(
+			(await guardRoomPrivacy(cmd("memory_get", { path: badPath }), room, memCfg))?.block,
+			true,
+			badPath,
+		)
+	}
 })

@@ -12,7 +12,7 @@ const main = { id: "-10044111", handle: "main_feed", style: "main", automatic: t
 const casual = { id: "-10044222", handle: "test_feed", style: "casual", automatic: true }
 const original = "юки запости шутку в канал студии"
 const selfRequest = "юки, в @main_feed представься подписчикам и сделай своё селфи"
-const line = "я Юки, ИИ-кошкодевочка, буду болтать тут про монтаж и смешные склейки"
+const line = "я Юки, кошкодевочка, буду болтать тут про монтаж и смешные склейки"
 function fixture() {
 	const declarations = [{ ...main }, { ...casual }]
 	const config = resolveConfig({
@@ -242,7 +242,7 @@ it("uses a safe introduction fallback when the isolated model gives no usable dr
 	const op = f.store.resolve(f.request("юки в @main_feed представься и сделай свое селфи"))
 	assert.ok(op?.kind === "publish")
 	assert.match(await op.run(f.client, f.runtime), /аватарк/u)
-	assert.equal(f.sent[0].text, "я юки, ии-кошкодевочка. буду писать про монтаж и иногда шутить")
+	assert.equal(f.sent[0].text, "я юки, кошкодевочка. буду писать про монтаж и иногда шутить")
 })
 it("understands the follow-up wording about a self portrait and publishes the profile photo", async () => {
 	const f = fixture()

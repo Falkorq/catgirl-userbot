@@ -7,6 +7,7 @@ export type Publication = {
 	handle: string
 	style: "main" | "casual"
 	automatic: boolean
+	prompt?: string
 }
 function publications(value: unknown): Publication[] {
 	if (!Array.isArray(value)) return []
@@ -26,7 +27,17 @@ function publications(value: unknown): Publication[] {
 		const handle = item.handle.toLowerCase()
 		if (valid.some((p) => p.id === item.id || p.handle === handle || p.style === item.style))
 			return []
-		valid.push({ id: item.id, handle, style: item.style, automatic: item.automatic === true })
+		const prompt =
+			typeof item.prompt === "string" && item.prompt.trim()
+				? item.prompt.trim().slice(0, 400)
+				: undefined
+		valid.push({
+			id: item.id,
+			handle,
+			style: item.style,
+			automatic: item.automatic === true,
+			...(prompt ? { prompt } : {}),
+		})
 	}
 	return valid
 }
@@ -48,6 +59,10 @@ export interface GroupConfig {
 	enabled?: boolean
 	/** Sender allowlist for this group. Overrides groupAllowFrom/allowFrom. */
 	allowFrom?: string[]
+	/** Sender IDs completely ignored in this group (no replies, no moderation noise). */
+	ignoredUsers?: string[]
+	/** Whether reaching the warn threshold auto-mutes via Telegram restrict (default true). */
+	autoMuteOnWarns?: boolean
 	/** Extra system prompt appended for this group. */
 	systemPrompt?: string
 	/** Extra mention patterns for this group. */
@@ -269,6 +284,8 @@ function normalizeGroupConfig(value: unknown): GroupConfig {
 		group.systemPrompt = prompt || undefined
 	}
 	group.allowFrom = maybeNormalizeList(record.allowFrom)
+	group.ignoredUsers = maybeNormalizeList(record.ignoredUsers)
+	if (typeof record.autoMuteOnWarns === "boolean") group.autoMuteOnWarns = record.autoMuteOnWarns
 	group.mentionPatterns = maybeNormalizeList(record.mentionPatterns)
 	return group
 }
@@ -396,7 +413,8 @@ function matchesList(list: readonly string[], value: string): boolean {
 		if (!candidate) continue
 		if (candidate === "*" || candidate === normalized) return true
 		if (
-			(candidate.startsWith("-") || normalized.startsWith("-")) &&
+			candidate.startsWith("-") &&
+			normalized.startsWith("-") &&
 			chatIdsMatch(candidate, normalized)
 		) {
 			return true
@@ -433,6 +451,8 @@ export function getGroupConfig(config: PluginConfig, chatId: string): GroupConfi
 			specific?.participationThreshold ?? wildcard?.participationThreshold ?? 0.55,
 		enabled: specific?.enabled ?? wildcard?.enabled ?? true,
 		allowFrom: specific?.allowFrom ?? wildcard?.allowFrom,
+		ignoredUsers: specific?.ignoredUsers ?? wildcard?.ignoredUsers,
+		autoMuteOnWarns: specific?.autoMuteOnWarns ?? wildcard?.autoMuteOnWarns,
 		systemPrompt: specific?.systemPrompt ?? wildcard?.systemPrompt,
 		mentionPatterns: specific?.mentionPatterns ?? wildcard?.mentionPatterns,
 	}
@@ -465,6 +485,7 @@ export function isGroupSenderAllowed(
 	if (isDenied(config.denyFrom, senderId)) return false
 	const group = getGroupConfig(config, chatId)
 	if (group.enabled === false) return false
+	if (group.ignoredUsers?.length && matchesList(group.ignoredUsers, senderId)) return false
 	const senderListConfigured =
 		group.allowFrom !== undefined ||
 		config.groupAllowFrom !== undefined ||

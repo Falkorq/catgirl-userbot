@@ -290,13 +290,12 @@ export async function findVerifiedNews(
 	try {
 		const { provider, result } = await request.runtime.webSearch.search({
 			config: request.cfg,
-			providerId: "brave",
 			signal,
 			assertCurrent,
 			args: { query: `site:${source.host} ${source.title}`, count: 3, freshness: "week" },
 		})
 		if (
-			provider !== "brave" ||
+			!provider ||
 			result.error ||
 			(result.mode && result.mode !== "web") ||
 			!Array.isArray(result.results)

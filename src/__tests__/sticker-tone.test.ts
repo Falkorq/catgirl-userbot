@@ -68,9 +68,9 @@ it("never guesses from invalid classification results or an unrelated model", as
 	}
 	for (const patch of [
 		{ stopReason: "length" },
-		{ provider: "other" },
+		{ provider: "" },
 		{ agentId: "main" },
-		{ model: "other" },
+		{ model: "" },
 	]) {
 		assert.equal(
 			await chooseStickerTone(fake('{"mood":"play"}', patch).runtime, line, signal),
@@ -78,8 +78,11 @@ it("never guesses from invalid classification results or an unrelated model", as
 		)
 	}
 })
-it("does not classify credentials, messages about real people, practical replies and cancelled turns", async () => {
+it("allows proper names and small digits while excluding credentials and practical replies", async () => {
 	const { calls, runtime } = fake('{"mood":"laugh"}')
+	assert.equal(await chooseStickerTone(runtime, "Юи реально красавчик", signal), "laugh")
+	assert.equal(await chooseStickerTone(runtime, "Фрирен 2 раза подряд", signal), "laugh")
+	assert.equal(calls.length, 2)
 	for (const s of [
 		"пароль для входа",
 		"мой номер 12345",
@@ -91,5 +94,5 @@ it("does not classify credentials, messages about real people, practical replies
 		assert.equal(await chooseStickerTone(runtime, s, signal), undefined)
 	}
 	await chooseStickerTone(runtime, line, AbortSignal.abort())
-	assert.equal(calls.length, 0)
+	assert.equal(calls.length, 2)
 })

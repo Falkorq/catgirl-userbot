@@ -57,14 +57,18 @@ it("suggests public research for explicit, multi-source tasks without copying th
 		assert.match(out ?? "", /sessions_yield/u)
 		assert.ok(!out?.includes(text))
 	}
+	for (const text of ["узнай погоду", "найди дату выхода нового сезона"]) {
+		const out = researchHint(text)
+		assert.match(out ?? "", /sessions_spawn/u, text)
+		assert.match(out ?? "", /sessions_yield/u)
+		assert.ok(!out?.includes(text))
+	}
 	for (const text of [
 		"мяу",
 		"где ты",
 		"а ты как",
 		"что за мем",
 		"сравни нас двоих",
-		"узнай погоду",
-		"прочитай эту статью",
 		"сравни цены без помощников",
 		"сравни два профиля",
 		"юки, проверь несколько ссылок @name",
@@ -116,6 +120,9 @@ it("rejects cross-agent routing, incompatible runs, transcripts, attachments and
 		{ agentId: "main" },
 		{ thread: true },
 		{ visible: true },
+		{ sandbox: "host" },
+		{ blind: false },
+		{ cleanup: "keep" },
 		{ runtime: "acp" },
 		{ context: "fork" },
 		{ mode: "session" },
@@ -209,6 +216,56 @@ it("keeps helper tools read-only for public research even via the deferred tool 
 	)
 	assert.ok(blocked(dispatch("openclaw:core:web_search", { query: "@personalname" }, child)))
 	assert.ok(blocked(dispatch("openclaw:core:web_fetch", { url: "https://t.me/private" }, child)))
+	// Public YouTube/Wikipedia query/fragment URLs and numeric IDs are allowed
+	assert.equal(
+		guardResearchTool(
+			{
+				toolName: "web_fetch",
+				params: { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ#info" },
+			},
+			child,
+		),
+		undefined,
+	)
+	assert.equal(
+		guardResearchTool(
+			{ toolName: "web_search", params: { query: "steam app 12345678 release date" } },
+			child,
+		),
+		undefined,
+	)
+	// Secret query params, Telegram supergroup IDs and private IPs remain blocked
+	for (const badUrl of [
+		"https://site.test/?token=secret",
+		"https://192.168.1.1/admin",
+		"https://10.0.0.1/status",
+		"https://169.254.169.254/latest/meta-data/",
+		"http://user:pass@example.com/",
+		"http://0x7f000001/",
+		"http://2130706433/",
+		"http://[::ffff:127.0.0.1]/",
+		"file:///etc/passwd",
+		"https://internal.local/health",
+	]) {
+		assert.ok(
+			blocked(guardResearchTool({ toolName: "web_fetch", params: { url: badUrl } }, child)),
+			badUrl,
+		)
+	}
+	assert.ok(
+		blocked(
+			guardResearchTool({ toolName: "web_search", params: { query: "read MEMORY.md" } }, child),
+		),
+	)
+	assert.ok(blocked(guardResearchTool({ toolName: "web_fetch", params: {} }, child)))
+	assert.ok(
+		blocked(
+			guardResearchTool(
+				{ toolName: "web_search", params: { query: "chat -1001234567890" } },
+				child,
+			),
+		),
+	)
 })
 it("leaves the main bot, other channels, normal tools and requester yield unchanged", () => {
 	for (const sessionKey of [

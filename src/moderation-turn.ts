@@ -18,6 +18,9 @@ export const moderationTurn = new AsyncLocalStorage<{
 	senderId: string
 	disabled: boolean
 	chatOnly?: boolean
+	noResearch?: boolean
+	maxSpawns?: number
+	spawnCount?: number
 	requestedVideo?: boolean
 	acknowledgment?: boolean
 	groupOperation?: GroupOperation

@@ -57,7 +57,7 @@ export function editorialTopic(lines: string[], day: number) {
 	const top = Math.max(...count)
 	return top ? topics[count.indexOf(top)][1] : topics[1 + (day % (topics.length - 1))][1]
 }
-export type Edition = { style: Publication["style"]; topic: string; tail: number }
+export type Edition = { style: Publication["style"]; topic: string; tail: number; prompt?: string }
 export async function prepareEdition(
 	client: TelegramClient,
 	accountId: string,
@@ -120,6 +120,7 @@ export async function prepareEdition(
 				day + (p.style === "main" ? 3 : 0),
 			),
 			tail: last?.id ?? 0,
+			...(p.prompt ? { prompt: p.prompt } : {}),
 		}
 	} catch {
 		return
@@ -133,10 +134,10 @@ export const editorialPrompt = [
 export function safeEdition(s: string) {
 	return (
 		s.length >= 12 &&
-		s.length <= 200 &&
-		/^\p{Ll}/u.test(s) &&
+		s.length <= 320 &&
+		/^(?:\p{Ll}|[A-Z0-9])/u.test(s) &&
 		/[а-яё]/iu.test(s) &&
-		!/(?:[\p{Cc}\p{Cf}@#<>{}[\]/\\—―]|https?:|www\.|[\p{L}\d-]+\.[a-zа-я]{2,}|\d{4,}|18\s*\+|🔞|порно|секс|обнаж|фетиш|наркот|суицид|плат[её]ж|скидк|заказ|реклам|подпиш|розыгрыш|юзернейм|парол|токен|телефон|админ|забан|личк|владел|из комментар|сегодня выш|официально|[А-ЯЁ][а-яё]{2,}|(?:^|\s)(?:бля|пизд|ху[ёйя]|еб[ауё]|ёб|сука|люблю тебя|целую|обним[ау]))/u.test(
+		!/(?:[\p{Cc}\p{Cf}@#<>{}[\]\\—―]|https?:|www\.|(?<![\p{L}\d])(?:[a-z0-9-]+\.)+(?:ru|com|org|net|io|me|gg|tv|app|dev|moe|info|biz|xyz|club|shop|online|site|store|top|pro|cc|co|su|рф)(?![\p{L}\d])|(?:\+?\d[\s().-]*){10,}|-100\d{5,}|18\s*\+|🔞|порно|секс|обнаж|фетиш|наркот|суицид|плат[её]ж|скидк|(?<!\p{L})заказ\p{L}*|реклам|подпиш|розыгрыш|юзернейм|парол|токен|телефон|(?<!\p{L})админ\p{L}*|забан|(?<!\p{L})личк\p{L}*|владел|из комментар|сегодня выш|официально|(?:^|\s)(?:бля|пизд|ху[ёйя]|еб[ауё]|ёб|сука|люблю тебя|целую|обним[ау]))/iu.test(
 			s,
 		)
 	)

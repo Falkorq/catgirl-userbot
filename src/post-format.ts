@@ -268,18 +268,115 @@ export function formatPost(post: Post, answer: string): Source {
 	}
 }
 
+interface PostFence {
+	start: number
+	end: number
+	lang: string
+}
+
+interface PostChunk {
+	text: string
+	start: number
+	length: number
+	prefix: number
+}
+
+function postFences(text: string): PostFence[] {
+	const blocks: PostFence[] = []
+	let open: { start: number; lang: string } | null = null
+	let pos = 0
+	while (pos <= text.length) {
+		const newline = text.indexOf("\n", pos)
+		const lineEnd = newline === -1 ? text.length : newline
+		const line = text.slice(pos, lineEnd)
+		if (open) {
+			if (/^[ \t]*```[ \t]*$/.test(line)) {
+				blocks.push({ ...open, end: lineEnd })
+				open = null
+			}
+		} else {
+			const match = /^[ \t]*```([^`]*)$/.exec(line)
+			if (match && newline !== -1) open = { start: pos, lang: match[1].trim() }
+		}
+		if (newline === -1) break
+		pos = newline + 1
+	}
+	if (open) blocks.push({ ...open, end: text.length })
+	return blocks
+}
+
+function postFenceAt(blocks: PostFence[], position: number): PostFence | undefined {
+	for (const block of blocks) {
+		if (position <= block.start) return undefined
+		if (position < block.end) return block
+	}
+	return undefined
+}
+
+// Splitting can add synthetic fence lines at chunk boundaries. Match each chunk
+// back to its exact source slice so entity offsets stay on the right characters.
+function mapPostChunks(source: string, chunks: string[]): PostChunk[] | undefined {
+	const fences = postFences(source)
+	const mapped: PostChunk[] = []
+	const align = (index: number, cursor: number, pending: string | null): boolean => {
+		if (index === chunks.length) return pending === null && !source.slice(cursor).trim()
+		const text = chunks[index]
+		let prefix = 0
+		let rest = text
+		if (pending !== null) {
+			const reopening = `\`\`\`${pending}\n`
+			if (!text.startsWith(reopening)) return false
+			prefix = reopening.length
+			rest = text.slice(prefix)
+		}
+		if (!rest) return false
+		const place = (core: string, fenced: boolean): boolean => {
+			if (!core) return false
+			const start = source.indexOf(core, cursor)
+			if (start < 0) return false
+			if (pending !== null) {
+				if (start !== cursor) return false
+			} else if (source.slice(cursor, start).trim()) {
+				return false
+			}
+			let next: string | null = null
+			if (fenced) {
+				const fence = postFenceAt(fences, start + core.length)
+				if (!fence) return false
+				next = fence.lang
+			}
+			mapped.push({ text, start, length: core.length, prefix })
+			if (align(index + 1, start + core.length, next)) return true
+			mapped.pop()
+			return false
+		}
+		if (place(rest, false)) return true
+		if (rest.endsWith("\n```")) {
+			const core = rest.slice(0, -4)
+			if (core && !core.endsWith("\n") && place(core, true)) return true
+		}
+		if (rest.endsWith("```")) {
+			const core = rest.slice(0, -3)
+			if (core.endsWith("\n") && place(core, true)) return true
+		}
+		return false
+	}
+	return align(0, 0, null) ? mapped : undefined
+}
+
 export function postParts(post: Post, answer: string): Source[] {
 	const formatted = formatPost(post, answer)
 	if (formatted.text.length <= limit) return [formatted]
 	if (post.single)
 		return [{ text: "целиком в одно сообщение не помещается, разбить на части?", entities: [] }]
-	let cursor = 0
-	return splitTextForTelegram(formatted.text, limit).map((text) => {
-		const start = formatted.text.indexOf(text, cursor)
-		cursor = start + text.length
+	const chunks = splitTextForTelegram(formatted.text, limit)
+	const mapped = mapPostChunks(formatted.text, chunks)
+	if (!mapped) return chunks.map((text) => ({ text, entities: [] }))
+	return mapped.map(({ text, start, length, prefix }) => {
+		const end = start + length
 		const entities = formatted.entities.flatMap((e) => {
-			if (e.offset < start || e.offset + e.length > cursor) return []
-			const copy = copyEntity(e, e.offset - start, e.length)
+			if (e.offset < start || e.offset + e.length > end) return []
+			const copy = copyEntity(e, e.offset - start + prefix, e.length)
 			return copy ? [copy] : []
 		})
 		return { text, entities }

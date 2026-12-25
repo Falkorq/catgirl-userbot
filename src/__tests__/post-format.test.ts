@@ -151,6 +151,64 @@ it("preserves clickable hashtags and handles without linking an unrelated replac
 	assert.equal(createPostTurns()(turn("можно перевести деньги на карту?")), undefined)
 })
 
+it("keeps text and entity offsets aligned when a long fenced post is split", () => {
+	const code = (index: number) =>
+		`const value${String(index).padStart(3, "0")} = "${"x".repeat(20)}"`
+	const lines = [
+		"👥Заголовок",
+		"сайт",
+		"```ts",
+		...Array.from({ length: 120 }, (_, index) => code(index)),
+		"```",
+		"важно",
+	]
+	const text = lines.join("\n")
+	const span = (value: string) => ({ offset: text.indexOf(value), length: value.length })
+	const source = {
+		text,
+		entities: [
+			new Api.MessageEntityCustomEmoji({ ...span("👥"), documentId: bigInt(901) }),
+			new Api.MessageEntityTextUrl({ ...span("сайт"), url: "https://example.com" }),
+			new Api.MessageEntityBold(span(code(110))),
+			new Api.MessageEntityBold(span("важно")),
+		],
+	}
+	const parts = postParts({ single: false, source }, text)
+	assert.ok(parts.length >= 2)
+	for (const part of parts) assert.ok(part.text.length <= 4096)
+	assert.equal(parts[0].text.endsWith("```"), true)
+	assert.equal(parts[1].text.startsWith("```ts\n"), true)
+	const labels = parts.flatMap((part, index) =>
+		part.entities.map((entity) => ({
+			index,
+			entity,
+			label: part.text.slice(entity.offset, entity.offset + entity.length),
+		})),
+	)
+	assert.deepEqual(
+		labels.map((entry) => entry.label),
+		["👥", "сайт", code(110), "важно"],
+	)
+	for (const part of parts) {
+		for (const entity of part.entities) {
+			assert.ok(entity.offset >= 0)
+			assert.ok(entity.offset + entity.length <= part.text.length)
+		}
+	}
+	const icon = labels[0]
+	assert.ok(
+		icon.entity instanceof Api.MessageEntityCustomEmoji &&
+			icon.entity.documentId.equals(bigInt(901)),
+	)
+	const link = labels[1]
+	assert.ok(link.entity instanceof Api.MessageEntityTextUrl)
+	assert.equal(link.entity.url, "https://example.com")
+	assert.equal(labels[2].index, 1)
+	assert.equal(labels[3].index, 1)
+	assert.ok(labels[2].entity instanceof Api.MessageEntityBold)
+	assert.ok(labels[3].entity instanceof Api.MessageEntityBold)
+})
+
 it("honors the single-message limit and keeps a non-strict long translation complete", () => {
 	const full = "a".repeat(4096)
 	for (const text of [

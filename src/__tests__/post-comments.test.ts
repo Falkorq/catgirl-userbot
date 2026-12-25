@@ -3,6 +3,7 @@ import { it } from "node:test"
 import bigInt from "big-integer"
 import { Api } from "telegram"
 import { resolveConfig } from "../config.js"
+import type { PostCommentRetryInput } from "../post-comment-store.js"
 import {
 	createPostComments,
 	type PostTask,
@@ -89,6 +90,7 @@ function simulate(rows: Api.Message[]) {
 	let now = (start + 90) * 1000
 	const controller = new AbortController()
 	const ledger = new Set<string>()
+	const retries = new Map<string, PostCommentRetryInput>()
 	const deliveries: PostTask[] = [],
 		recent: string[][] = []
 	let draft = 0
@@ -106,6 +108,18 @@ function simulate(rows: Api.Message[]) {
 			},
 			async finish() {},
 			async flush() {},
+			async pendingRetries() {
+				return [...retries.values()].map((entry) => {
+					const { key, ...rest } = entry
+					return { keyHash: `hash:${key}`, ...rest }
+				})
+			},
+			async saveRetry(entry) {
+				retries.set(entry.key, { ...entry })
+			},
+			async deleteRetry(key) {
+				retries.delete(key)
+			},
 		},
 		read: async (_, ids) => rows.filter((r) => ids.includes(r.id)),
 		wait: async () => {},
@@ -126,6 +140,7 @@ function simulate(rows: Api.Message[]) {
 		controller,
 		deliveries,
 		recent,
+		retries,
 		advance: (s: number) => {
 			now += s * 1000
 		},
@@ -218,7 +233,7 @@ it("does not retry an ambiguous send but can recover a transient pre-send failur
 
 it("keeps a failed comment in its retry store without a new page offer", async () => {
 	const m = root(),
-		{ deps, advance, deliveries } = simulate([m])
+		{ deps, advance, deliveries, retries } = simulate([m])
 	let attempts = 0
 	deps.send = async (task) => {
 		attempts++
@@ -229,6 +244,7 @@ it("keeps a failed comment in its retry store without a new page offer", async (
 	}
 	const service = createPostComments(deps)
 	assert.equal(await service.accept(m, room), false)
+	assert.equal(retries.size, 1)
 	advance(30)
 	assert.equal(await service.accept(m, room), false)
 	assert.equal(attempts, 1)
@@ -236,8 +252,35 @@ it("keeps a failed comment in its retry store without a new page offer", async (
 	await service.retry()
 	assert.equal(attempts, 2)
 	assert.equal(deliveries.length, 1)
+	assert.equal(retries.size, 0)
 	await service.retry()
 	assert.equal(attempts, 2)
+})
+
+it("restores a persisted retry into a fresh service after restart and delivers after backoff", async () => {
+	const m = root(),
+		{ deps, advance, deliveries, retries } = simulate([m])
+	let attempts = 0
+	deps.send = async (task) => {
+		attempts++
+		if (attempts === 1) throw Error("offline")
+		await deps.store.claim(task.key)
+		deliveries.push(task)
+		return "sent"
+	}
+	const first = createPostComments(deps)
+	assert.equal(await first.accept(m, room), false)
+	assert.equal(retries.size, 1)
+	const restarted = createPostComments(deps)
+	await restarted.restore()
+	advance(60)
+	await restarted.retry()
+	assert.equal(attempts, 1, "backoff still applies after restart")
+	advance(40)
+	await restarted.retry()
+	assert.equal(attempts, 2)
+	assert.equal(deliveries.length, 1)
+	assert.equal(retries.size, 0)
 })
 
 it("rejects an anonymous administrator or a channel set as the default posting identity", async () => {

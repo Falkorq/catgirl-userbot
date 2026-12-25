@@ -92,6 +92,7 @@ type RoomPolicy = {
 	markedChannelTitle?: string
 	markedAuthorBio?: string
 	history?: boolean
+	blockedIds?: number[]
 }
 
 async function start(
@@ -341,6 +342,7 @@ async function start(
 						.sort((a, b) => b.id - a.id)
 						.slice(0, query.limit ?? 50)
 				}
+				if (roomPolicy.blockedIds?.some((id) => query?.ids?.includes(id))) return []
 				const rows = (query?.ids ?? []).flatMap((id) => discussion.rows.get(id) ?? [])
 				if (crocodile && peer === inputChat) {
 					for (const row of rows) {
@@ -2572,6 +2574,38 @@ it("skips an always-group question when another speaker moves the chat on", asyn
 	await Promise.all([ask, newer].map(f.checkpoint))
 	assert.equal(f.sent.includes("синий"), false)
 })
+it("expires an always-group channel comment question when another speaker moves the chat on", async (t) => {
+	const gate = Promise.withResolvers<void>()
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		() => gate.promise,
+		false,
+		false,
+		1,
+		true,
+		false,
+		false,
+		false,
+		true,
+	)
+	const reply = { replyTo: { replyToMsgId: 70 } }
+	const first = await f.push(20, "Юки, помоги выбрать", reply)
+	await until(() => f.turns.length === 1)
+	const queued = await f.push(21, "какой цвет лучше?", reply)
+	const newer = await f.push(22, "уже выбрали", reply)
+	await delay(25)
+	gate.resolve()
+	await Promise.all([first, queued, newer].map(f.checkpoint))
+	assert.equal(
+		f.turns.some((turn) => turn.RawBody === "какой цвет лучше?"),
+		false,
+	)
+	assert.equal(f.sent.includes("зелёный"), false)
+})
 it("does not pace staff work or memory controls", async (t) => {
 	const { inbound, typing, sent } = await start(t, ["7"], true, false, 0, undefined, true, true)
 	await inbound(7, "Юки, проверь варны @username")
@@ -3112,6 +3146,58 @@ it("scopes channel comment history to the post root and includes the root post a
 	assert.match(postA, /это второй сезон/)
 	assert.doesNotMatch(postA, /Анонс третьего сезона/)
 	assert.doesNotMatch(postA, /третий сезон когда\?/)
+})
+it("does not mix comments from another post when the comment root lookup is unresolved", async (t) => {
+	const f = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		1,
+		true,
+		false,
+		false,
+		false,
+		false,
+		false,
+		false,
+		{ history: true, blockedIds: [91] },
+	)
+	const now = Math.floor(Date.now() / 1000)
+	const source = new Api.PeerChannel({ channelId: bigInt(1987654321) })
+	const peerId = f.rows!.get(70)!.peerId
+	f.rows!.set(
+		90,
+		new Api.Message({
+			id: 90,
+			date: now,
+			peerId,
+			fromId: source,
+			fwdFrom: new Api.MessageFwdHeader({ fromId: source, channelPost: 400, date: now }),
+			message: "Анонс третьего сезона",
+		}),
+	)
+	f.rows!.set(
+		91,
+		new Api.Message({
+			id: 91,
+			date: now,
+			peerId,
+			fromId: new Api.PeerUser({ userId: bigInt(28) }),
+			replyTo: new Api.MessageReplyHeader({ replyToMsgId: 90 }),
+			message: "третий сезон когда?",
+		}),
+	)
+	await f.inbound(20, "Юки, отзовись", { replyTo: { replyToMsgId: 91 } })
+	const body = String(f.turns.at(-1)?.BodyForAgent)
+	assert.match(body, /Юки, отзовись/)
+	assert.doesNotMatch(body, /Постер второго сезона/)
+	assert.doesNotMatch(body, /это второй сезон/)
+	assert.doesNotMatch(body, /Пост канала #/)
 })
 it("keeps a bare group forward and side conversation quiet but admits explicit follow-ups", async (t) => {
 	const { inbound, turns } = await startDiscussion(t)

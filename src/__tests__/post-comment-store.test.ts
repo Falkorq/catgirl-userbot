@@ -144,6 +144,40 @@ it("reopens after a transient SQLITE_BUSY during startup instead of staying disa
 	assert.equal(await store!.claim("seed"), false)
 })
 
+it("persists pending comment retries across reopen and deletes them when resolved", async (t) => {
+	const f = await fixture(t)
+	const s = await f.open()
+	const retry = {
+		key: event,
+		room: "-1002300067",
+		source: "-1003400132",
+		originId: 12345,
+		messageId: 42,
+		messageDate: 1700000000,
+		album: "-900000000007",
+		attempts: 2,
+		nextAt: Date.UTC(2026, 11, 16) + 90_000,
+	}
+	await s.saveRetry(retry)
+	const raw = await readFile(f.path, "utf8")
+	assert.equal(raw.includes(event), false)
+	const reopened = await f.open()
+	const pending = await reopened.pendingRetries()
+	assert.equal(pending.length, 1)
+	assert.match(String(pending[0]?.keyHash), /^[a-f0-9]{64}$/u)
+	assert.equal(pending[0]?.room, retry.room)
+	assert.equal(pending[0]?.source, retry.source)
+	assert.equal(pending[0]?.originId, retry.originId)
+	assert.equal(pending[0]?.messageId, retry.messageId)
+	assert.equal(pending[0]?.album, retry.album)
+	assert.equal(pending[0]?.attempts, 2)
+	assert.equal(pending[0]?.nextAt, retry.nextAt)
+	await reopened.saveRetry({ ...retry, attempts: 3, nextAt: retry.nextAt + 10_000 })
+	assert.equal((await reopened.pendingRetries())[0]?.attempts, 3)
+	await reopened.deleteRetry(event)
+	assert.deepEqual(await (await f.open()).pendingRetries(), [])
+})
+
 it("does not grant a claim if storage is blocked at startup or lost before committing", async (t) => {
 	const f = await fixture(t)
 	const broken = join(f.dir, "unavailable")

@@ -237,6 +237,11 @@ function discussion() {
 				ledger.set(key, id)
 			},
 			async flush() {},
+			async pendingRetries() {
+				return []
+			},
+			async saveRetry() {},
+			async deleteRetry() {},
 		},
 	}
 	return { ...fixture, remote, grant, ledger }

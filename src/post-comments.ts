@@ -1,9 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises"
+import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { sourceChannel } from "./comment-thread.js"
 import { isGroupChatAllowed, isGroupSenderAllowed, type PluginConfig } from "./config.js"
 import { raceWithAbort } from "./lifecycle.js"
-import type { PostCommentStore } from "./post-comment-store.js"
+import type { PendingPostCommentRetry, PostCommentStore } from "./post-comment-store.js"
 
 const canonical = /^-100[1-9]\d{0,14}$/u
 const positive = (id: unknown): id is number =>
@@ -132,6 +133,30 @@ export function postFingerprint(rows: Api.Message[]) {
 	)
 }
 
+function retryKey(room: string, source: string, originId: number, album?: string) {
+	return [room, source, album ? `album-${album}` : `post-${originId}`].join(":")
+}
+
+function restoreRetryMessage(entry: PendingPostCommentRetry): Api.Message | undefined {
+	const roomId = /^-100([1-9]\d{0,14})$/u.exec(entry.room)?.[1]
+	const sourceId = /^-100([1-9]\d{0,14})$/u.exec(entry.source)?.[1]
+	if (!roomId || !sourceId) return
+	const sourcePeer = new Api.PeerChannel({ channelId: bigInt(sourceId) })
+	return new Api.Message({
+		id: entry.messageId,
+		date: entry.messageDate,
+		peerId: new Api.PeerChannel({ channelId: bigInt(roomId) }),
+		fromId: sourcePeer,
+		fwdFrom: new Api.MessageFwdHeader({
+			fromId: sourcePeer,
+			channelPost: entry.originId,
+			date: entry.messageDate,
+		}),
+		message: "",
+		...(entry.album ? { groupedId: bigInt(entry.album) } : {}),
+	})
+}
+
 export function createPostComments(o: Deps) {
 	const pending = new Map<string, Promise<boolean>>()
 	const tails = new Map<string, Promise<unknown>>()
@@ -142,6 +167,10 @@ export function createPostComments(o: Deps) {
 		string,
 		{ at: number; attempts: number; message: Api.Message; room: string }
 	>()
+	async function clearPersistedRetry(key: string): Promise<void> {
+		retryAt.delete(key)
+		await o.store.deleteRetry(key).catch(() => {})
+	}
 	function accept(m: Api.Message, room: string): Promise<boolean> | undefined {
 		const source = postSource(o.config, room)
 		if (!source) return
@@ -149,7 +178,10 @@ export function createPostComments(o: Deps) {
 		const from = o.config.groups[room].autoCommentFrom!
 		if (!origin || !freshPost(m, from, now())) return
 		const { key, album } = origin
-		if (o.store.has(key)) return Promise.resolve(true)
+		if (o.store.has(key)) {
+			void clearPersistedRetry(key)
+			return Promise.resolve(true)
+		}
 		const active = pending.get(key)
 		if (active) return active
 		const retry = retryAt.get(key)
@@ -207,18 +239,35 @@ export function createPostComments(o: Deps) {
 		const job: Promise<boolean> = (tails.get(room) ?? Promise.resolve())
 			.then(work)
 			.catch(() => o.store.has(key))
-			.then((done) => {
+			.then(async (done) => {
 				if (!done && !o.signal.aborted) {
 					const attempts = (retry?.attempts ?? 0) + 1
 					if (attempts >= 3) {
-						retryAt.delete(key)
+						await clearPersistedRetry(key)
 						o.notify("unavailable")
 						return true
 					}
-					retryAt.set(key, { at: now() + 90000, attempts, message: m, room })
-					if (retryAt.size > 256) retryAt.delete(retryAt.keys().next().value!)
+					const nextAt = now() + 90000
+					retryAt.set(key, { at: nextAt, attempts, message: m, room })
+					if (retryAt.size > 256) {
+						const oldest = retryAt.keys().next().value
+						if (oldest !== undefined) await clearPersistedRetry(oldest)
+					}
+					await o.store
+						.saveRetry({
+							key,
+							room,
+							source,
+							originId: origin.id,
+							messageId: m.id,
+							messageDate: Math.floor(Number(m.date)),
+							...(album !== undefined ? { album } : {}),
+							attempts,
+							nextAt,
+						})
+						.catch(() => {})
 					o.notify("unavailable")
-				} else retryAt.delete(key)
+				} else await clearPersistedRetry(key)
 				return done
 			})
 			.finally(() => {
@@ -231,6 +280,7 @@ export function createPostComments(o: Deps) {
 	}
 	// Retries live independently of the catch-up cursor/offer path, so a failed
 	// comment cannot hold a room's history page open until the backoff expires.
+	// They are also persisted in the ledger and restored after a restart.
 	async function retry(): Promise<void> {
 		const current = now()
 		const due = [...retryAt.entries()].filter(([, entry]) => entry.at <= current)
@@ -238,12 +288,42 @@ export function createPostComments(o: Deps) {
 			due.map(async ([key, entry]) => {
 				const job = accept(entry.message, entry.room)
 				if (!job) {
-					if (retryAt.get(key) === entry) retryAt.delete(key)
+					if (retryAt.get(key) === entry) await clearPersistedRetry(key)
 					return
 				}
 				await job
 			}),
 		)
 	}
-	return { accept, retry }
+	async function restore(): Promise<void> {
+		const entries = await o.store.pendingRetries().catch(() => [])
+		for (const entry of entries) {
+			if (retryAt.size >= 256) break
+			const expectedKey = retryKey(entry.room, entry.source, entry.originId, entry.album)
+			const message = restoreRetryMessage(entry)
+			const origin = message && postOrigin(message, entry.room, entry.source)
+			if (
+				!message ||
+				!origin ||
+				origin.id !== entry.originId ||
+				origin.album !== entry.album ||
+				entry.attempts >= 3 ||
+				postSource(o.config, entry.room) !== entry.source
+			) {
+				await o.store.deleteRetry(expectedKey).catch(() => {})
+				continue
+			}
+			if (o.store.has(origin.key)) {
+				await o.store.deleteRetry(origin.key).catch(() => {})
+				continue
+			}
+			retryAt.set(origin.key, {
+				at: entry.nextAt,
+				attempts: entry.attempts,
+				message,
+				room: entry.room,
+			})
+		}
+	}
+	return { accept, retry, restore }
 }

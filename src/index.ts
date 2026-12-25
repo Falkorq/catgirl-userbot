@@ -1936,31 +1936,36 @@ function commentExplicitTop(message: Api.Message): number | undefined {
 	return undefined
 }
 
+// `resolved` means the walk reached a message with no further local parent.
+// A failed/timed-out ancestor lookup or the depth cap returns `resolved: false`
+// so callers scope conservatively instead of falling back to whole-group history.
 async function resolveCommentRoot(
 	client: TelegramClient,
 	chatId: string,
 	message: Api.Message,
-): Promise<number | undefined> {
+): Promise<{ id: number; resolved: boolean } | undefined> {
 	const header = message.replyTo
 	if (!header || header.forumTopic) return undefined
 	const parent = localReplyId(message)
 	if (!parent || parent >= message.id) return undefined
 	const top = commentExplicitTop(message)
-	if (top !== undefined) return top
+	if (top !== undefined) return { id: top, resolved: true }
 	let current = message
 	let root = parent
 	for (let depth = 0; depth < 4; depth++) {
 		const id = localReplyId(current)
-		if (!id || id >= current.id) break
+		if (!id || id >= current.id) return { id: root, resolved: true }
 		root = id
 		const context = await raceWithAbort(
 			resolveReplyContext(client, chatId, current),
 			AbortSignal.timeout(1500),
 		).catch(() => undefined)
-		if (!context?.source || context.source.id !== id) break
+		if (!context?.source || context.source.id !== id) return { id: root, resolved: false }
 		current = context.source
+		const next = localReplyId(current)
+		if (!next || next >= current.id) return { id: root, resolved: true }
 	}
-	return root
+	return { id: root, resolved: false }
 }
 
 function isChannelPostCopy(message: Api.Message): boolean {
@@ -2031,24 +2036,29 @@ async function buildGroupContext(params: {
 		for (const message of params.currentMessages) known.set(message.id, message)
 		let scopeRoot: number | undefined
 		let rootMessage: Api.Message | undefined
+		let rootIsPost = false
 		if (params.replyToChannelComments && threadId === undefined) {
-			const rootId = await resolveCommentRoot(params.client, params.chatId, currentSource)
-			if (rootId !== undefined) {
-				rootMessage = known.get(rootId)
+			const root = await resolveCommentRoot(params.client, params.chatId, currentSource)
+			if (root) {
+				rootMessage = known.get(root.id)
 				if (!rootMessage) {
 					try {
 						const fetched = await raceWithAbort(
-							params.client.getMessages(peer, { ids: [rootId] }),
+							params.client.getMessages(peer, { ids: [root.id] }),
 							AbortSignal.timeout(2000),
 						)
 						const candidate = fetched?.[0]
-						if (candidate instanceof Api.Message && candidate.id === rootId) rootMessage = candidate
+						if (candidate instanceof Api.Message && candidate.id === root.id)
+							rootMessage = candidate
 					} catch {}
 				}
 				if (rootMessage) known.set(rootMessage.id, rootMessage)
-				// Only channel-thread roots scope comment history; ordinary replies in
-				// the same discussion group keep the whole-group context behavior.
-				if (!rootMessage || isChannelPostCopy(rootMessage)) scopeRoot = rootId
+				rootIsPost = !!rootMessage && isChannelPostCopy(rootMessage)
+				// Confirmed channel posts scope comment history. An incomplete ancestor
+				// walk is also scoped conservatively to the last known root so comments
+				// from different posts can never mix. Only a completed ordinary-message
+				// root keeps the legacy whole-group context behavior.
+				if (rootIsPost || !rootMessage || !root.resolved) scopeRoot = root.id
 			}
 		}
 		const lines: GroupHistoryLine[] = []
@@ -2100,7 +2110,7 @@ async function buildGroupContext(params: {
 			maxLineChars: 320,
 		})
 		let rootBlock: string | undefined
-		if (scopeRoot !== undefined && rootMessage) {
+		if (scopeRoot !== undefined && rootIsPost && rootMessage) {
 			const rootText = formatMessageTextWithLinks(rootMessage).trim()
 			const rootMedia = extractInboundMedia(rootMessage)
 			if (rootText || rootMedia) {
@@ -8281,6 +8291,8 @@ export const createGatewayAdapter = (
 					let dispatchWrite = false
 					let cancelled = false
 					let partSkipped = false
+					const ambientQuestion =
+						isGroup && participation === "always" && !directed && isQuestion(text)
 					const outdated = () => {
 						if (deliveredMedia || deliveredText.length || !isGroup || !conversational) return false
 						if (messages.some((m) => state.groupReplies.has(chatId, m.id))) return true
@@ -8294,12 +8306,7 @@ export const createGatewayAdapter = (
 							text,
 							incidental,
 							directed,
-							questionStale:
-								isGroup &&
-								participation === "always" &&
-								!directed &&
-								!commentReplyId &&
-								isQuestion(text),
+							questionStale: ambientQuestion,
 							keep: !!(
 								post ||
 								publication ||
@@ -8312,7 +8319,7 @@ export const createGatewayAdapter = (
 								isPersonalFollowup(text) ||
 								requestedOperation(text) ||
 								attachments.length ||
-								commentReplyId ||
+								(commentReplyId && !ambientQuestion) ||
 								isAcceptance(text) ||
 								latest.fwdFrom
 							),
@@ -9348,9 +9355,8 @@ export const createGatewayAdapter = (
 						route.sessionKey !== route.mainSessionKey
 					)
 				}
-				const createComments = () => {
-					postEnabled = enabled
-					postComments = createPostComments({
+				const createComments = async () => {
+					const instance = createPostComments({
 						config,
 						store,
 						signal: combinedSignal,
@@ -9443,8 +9449,11 @@ export const createGatewayAdapter = (
 								ctx.log?.warn?.(`[telegram-userbot] Post comment ${status}`)
 						},
 					})
+					await instance.restore()
+					postEnabled = enabled
+					postComments = instance
 				}
-				if (await store.ready()) createComments()
+				if (await store.ready()) await createComments()
 				else if (store.permanentFailure()) {
 					ctx.log?.warn?.("[telegram-userbot] Post comment storage unavailable")
 				} else {
@@ -9454,7 +9463,7 @@ export const createGatewayAdapter = (
 					enablePostComments = async () => {
 						if (postComments || combinedSignal.aborted) return
 						if (await store.ready()) {
-							createComments()
+							await createComments()
 							ctx.log?.info?.("[telegram-userbot] Post comment storage available")
 						} else if (store.permanentFailure()) {
 							ctx.log?.warn?.("[telegram-userbot] Post comment storage unavailable")

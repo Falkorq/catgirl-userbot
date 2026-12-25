@@ -9,7 +9,22 @@ const schema = `CREATE TABLE attempts (
 	at INTEGER NOT NULL CHECK(at>=0),
 	receipt INTEGER CHECK(receipt BETWEEN 1 AND 2147483647)
 ) STRICT, WITHOUT ROWID`
+const retrySchema = `CREATE TABLE IF NOT EXISTS retries (
+	digest TEXT PRIMARY KEY CHECK(length(digest)=64 AND digest NOT GLOB '*[^a-f0-9]*'),
+	room TEXT NOT NULL,
+	source TEXT NOT NULL,
+	origin_id INTEGER NOT NULL CHECK(origin_id BETWEEN 1 AND 2147483647),
+	message_id INTEGER NOT NULL CHECK(message_id BETWEEN 1 AND 2147483647),
+	message_date INTEGER NOT NULL CHECK(message_date>=0),
+	album TEXT,
+	attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 10),
+	next_at INTEGER NOT NULL CHECK(next_at>=0),
+	saved_at INTEGER NOT NULL CHECK(saved_at>=0)
+) STRICT, WITHOUT ROWID`
 const digest = (s: string) => createHash("sha256").update(s).digest("hex")
+const canonicalRoom = /^-100[1-9]\d{0,14}$/u
+const validMessageId = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 0x7fffffff
 export function postCommentStorePath(workspaceDir: string, accountId: string) {
 	return join(workspaceDir, ".yuki", "telegram", `post-comments-${digest(accountId)}.sqlite`)
 }
@@ -46,6 +61,30 @@ async function ensureDatabase(path: string, Driver: Driver, busyTimeoutMs: numbe
 	}
 }
 
+export type PendingPostCommentRetry = {
+	keyHash: string
+	room: string
+	source: string
+	originId: number
+	messageId: number
+	messageDate: number
+	album?: string
+	attempts: number
+	nextAt: number
+}
+
+export type PostCommentRetryInput = {
+	key: string
+	room: string
+	source: string
+	originId: number
+	messageId: number
+	messageDate: number
+	album?: string
+	attempts: number
+	nextAt: number
+}
+
 export type PostCommentStore = {
 	has(key: string): boolean
 	claim(key: string): Promise<boolean>
@@ -55,6 +94,10 @@ export type PostCommentStore = {
 	ready(): Promise<boolean>
 	/** True when the ledger can never be used (corrupt/incompatible file or runtime). */
 	permanentFailure(): boolean
+	/** Durable pending post-comment retries, restored after a restart. */
+	pendingRetries(): Promise<PendingPostCommentRetry[]>
+	saveRetry(retry: PostCommentRetryInput): Promise<void>
+	deleteRetry(key: string): Promise<void>
 }
 
 // The caller bounds post age before claiming. A committed row without a receipt
@@ -154,6 +197,8 @@ export async function openPostCommentStore(
 	}
 	const prune = (db: DatabaseSync, at: number) =>
 		db.prepare("DELETE FROM attempts WHERE at<=?").run(at - ttlMs)
+	const pruneRetries = (db: DatabaseSync, at: number) =>
+		db.prepare("DELETE FROM retries WHERE saved_at<=?").run(at - ttlMs)
 	async function ensureValid(): Promise<boolean> {
 		if (!(await prepare())) return false
 		if (validated) return true
@@ -163,6 +208,8 @@ export async function openPostCommentStore(
 					if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
 						throw Error("Invalid post comment ledger")
 					prune(db, at)
+					db.exec(retrySchema)
+					pruneRetries(db, at)
 					return true
 				}, false)
 				if (result.ok) validated = true
@@ -225,5 +272,110 @@ export async function openPostCommentStore(
 		async flush() {},
 		ready: ensureValid,
 		permanentFailure: () => permanent,
+		async pendingRetries() {
+			if (!(await ensureValid())) return []
+			return transact<PendingPostCommentRetry[]>(
+				(db, at) => {
+					const rows = db
+						.prepare(
+							"SELECT digest, room, source, origin_id, message_id, message_date, album, attempts, next_at FROM retries WHERE saved_at>? ORDER BY saved_at",
+						)
+						.all(at - ttlMs)
+					const result: PendingPostCommentRetry[] = []
+					for (const raw of rows) {
+						const row = raw as Record<string, unknown>
+						const originId = Number(row.origin_id)
+						const messageId = Number(row.message_id)
+						const messageDate = Number(row.message_date)
+						const attempts = Number(row.attempts)
+						const nextAt = Number(row.next_at)
+						const album = typeof row.album === "string" ? row.album : undefined
+						if (
+							typeof row.digest !== "string" ||
+							typeof row.room !== "string" ||
+							typeof row.source !== "string" ||
+							!validMessageId(originId) ||
+							!validMessageId(messageId) ||
+							!Number.isSafeInteger(messageDate) ||
+							messageDate < 0 ||
+							!Number.isSafeInteger(attempts) ||
+							attempts < 1 ||
+							attempts > 10 ||
+							!Number.isSafeInteger(nextAt) ||
+							nextAt < 0 ||
+							(album !== undefined && !/^-?[1-9]\d{0,19}$/u.test(album))
+						)
+							continue
+						result.push({
+							keyHash: row.digest,
+							room: row.room,
+							source: row.source,
+							originId,
+							messageId,
+							messageDate,
+							...(album !== undefined ? { album } : {}),
+							attempts,
+							nextAt,
+						})
+					}
+					return result
+				},
+				[],
+				true,
+			)
+		},
+		async saveRetry(retry) {
+			if (
+				typeof retry.key !== "string" ||
+				!retry.key.trim() ||
+				typeof retry.room !== "string" ||
+				!canonicalRoom.test(retry.room) ||
+				typeof retry.source !== "string" ||
+				!canonicalRoom.test(retry.source) ||
+				!validMessageId(retry.originId) ||
+				!validMessageId(retry.messageId) ||
+				!Number.isSafeInteger(retry.messageDate) ||
+				retry.messageDate < 0 ||
+				(retry.album !== undefined &&
+					(typeof retry.album !== "string" || !/^-?[1-9]\d{0,19}$/u.test(retry.album))) ||
+				!Number.isSafeInteger(retry.attempts) ||
+				retry.attempts < 1 ||
+				retry.attempts > 10 ||
+				!Number.isSafeInteger(retry.nextAt) ||
+				retry.nextAt < 0
+			)
+				return
+			if (!(await ensureValid())) return
+			transact((db, at) => {
+				pruneRetries(db, at)
+				db.prepare(
+					`INSERT INTO retries (digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at)
+					 VALUES (?,?,?,?,?,?,?,?,?,?)
+					 ON CONFLICT(digest) DO UPDATE SET
+					   room=excluded.room, source=excluded.source, origin_id=excluded.origin_id,
+					   message_id=excluded.message_id, message_date=excluded.message_date,
+					   album=excluded.album, attempts=excluded.attempts,
+					   next_at=excluded.next_at, saved_at=excluded.saved_at`,
+				).run(
+					digest(retry.key),
+					retry.room,
+					retry.source,
+					retry.originId,
+					retry.messageId,
+					Math.floor(retry.messageDate),
+					retry.album ?? null,
+					retry.attempts,
+					retry.nextAt,
+					at,
+				)
+			}, undefined)
+		},
+		async deleteRetry(key) {
+			if (typeof key !== "string" || !key.trim()) return
+			if (!(await ensureValid())) return
+			transact((db) => {
+				db.prepare("DELETE FROM retries WHERE digest=?").run(digest(key))
+			}, undefined)
+		},
 	}
 }

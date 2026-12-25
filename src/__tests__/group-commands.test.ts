@@ -354,6 +354,32 @@ describe("group moderation command parser", () => {
 		}
 	})
 
+	it("keeps bare numeric words in the reason after an explicit target", () => {
+		const warn = parseGroupModerationCommand({ text: "/warn @user 3 раза" })
+		assert.equal(warn?.kind, "plan")
+		if (warn?.kind === "plan") {
+			assert.deepEqual(warn.plan.target, {
+				kind: "username",
+				username: "user",
+				fromReply: false,
+			})
+			assert.equal(warn.plan.reason, "3 раза")
+		}
+		const ban = parseGroupModerationCommand({ text: "/ban @user 2 3" })
+		assert.equal(ban?.kind, "plan")
+		if (ban?.kind === "plan") assert.equal(ban.plan.reason, "2 3")
+		const numericTarget = parseGroupModerationCommand({ text: "/mute 123456789 7d реклама" })
+		assert.equal(numericTarget?.kind, "plan")
+		if (numericTarget?.kind === "plan") {
+			assert.deepEqual(numericTarget.plan.target, {
+				kind: "userId",
+				userId: "123456789",
+				fromReply: false,
+			})
+			assert.equal(numericTarget.plan.reason, "реклама")
+		}
+	})
+
 	it("returns clear errors for missing targets, reply requirements and invalid durations", () => {
 		const missingBan = parseGroupModerationCommand({ text: "/ban" })
 		assert.equal(missingBan?.kind, "error")

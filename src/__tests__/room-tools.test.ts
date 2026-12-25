@@ -122,6 +122,43 @@ it("accepts existing warnings, restrictions, explicit deletions and a confirmed 
 	assert.equal(allowed("ban-user", { chatId: room, userId: 17, untilDate: 123 }, true), false)
 	assert.equal(allowed("timed-ban-user", { chatId: room, userId: 17 }, true), false)
 })
+it("allows scoped @username targets for moderation and numeric strings in messageIds", () => {
+	for (const action of [
+		"warn",
+		"clear-warn",
+		"ban-user",
+		"kick-user",
+		"mute-user",
+		"timed-ban-user",
+		"unmute-user",
+		"unban-user",
+	]) {
+		const params = {
+			chatId: room,
+			userId: "@spammer",
+			...(action === "mute-user" || action === "timed-ban-user" ? { duration: "1h" } : {}),
+		}
+		const confirm = !["warn", "clear-warn"].includes(action)
+		assert.equal(allowed(action, params, confirm), true, action)
+	}
+	for (const bad of ["@a", "@bad.user", "@spammer extra", "spammer", "user:@spammer"]) {
+		assert.equal(
+			allowed("mute-user", { chatId: room, userId: bad, duration: "1h" }, true),
+			false,
+			bad,
+		)
+	}
+	assert.ok(allowed("delete-message", { chatId: room, messageIds: ["22", "23"] }, true))
+	assert.ok(allowed("delete-message", { chatId: room, messageIds: "22" }, true))
+	for (const ids of [["22", "-23"], ["22", "abc"], ["0"], [""], ["1.5"], ["22", 0]]) {
+		assert.equal(
+			allowed("delete-message", { chatId: room, messageIds: ids }, true),
+			false,
+			String(ids),
+		)
+	}
+})
+
 it("rejects ambiguous aliases and hidden extra destinations before parameter flattening", () => {
 	assert.ok(
 		isRoomActionAllowed(

@@ -20,6 +20,7 @@ function fixture() {
 		publications: declarations,
 		groupOperations: true,
 		allowFrom: ["11", "12", "13"],
+		fullAccessFrom: ["11", "12"],
 		groups: { [room]: { allowFrom: ["*"] } },
 	})
 	const cfg: OpenClawConfig = { commands: { allowFrom: { "telegram-userbot": ["11", "12"] } } }

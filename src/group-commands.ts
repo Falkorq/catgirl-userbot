@@ -151,6 +151,8 @@ export const GROUP_MODERATION_REFUSALS = {
 	extraArgs: "лишние аргументы",
 	invalidUsername: "неверный username",
 	invalidUserId: "неверный ID пользователя",
+	unmuteBanned: "нельзя: участник забанен, используй /unban",
+	unbanRestricted: "нельзя: участник в муте, используй /unmute",
 	failed: "не получилось выполнить действие",
 } as const
 
@@ -286,9 +288,15 @@ function parseArgs(
 			continue
 		}
 		if (options.allowExplicitTarget && /^\d+$/.test(token)) {
+			if (parsed.targetToken) {
+				if (options.allowReason) {
+					reasonTokens.push(token)
+					continue
+				}
+				return { error: GROUP_MODERATION_REFUSALS.extraArgs }
+			}
 			const target = parseTargetToken(token)
 			if (!target.ok) return { error: target.message }
-			if (parsed.targetToken) return { error: GROUP_MODERATION_REFUSALS.extraArgs }
 			if (target.target.kind !== "userId") {
 				return { error: GROUP_MODERATION_REFUSALS.invalidUserId }
 			}

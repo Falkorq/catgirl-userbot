@@ -122,6 +122,8 @@ export interface PluginConfig {
 	denyFrom: string[]
 	/** Exact Telegram user IDs. Conversation and privacy controls remain available. */
 	declineTasksFrom?: string[]
+	/** Explicit non-priority IDs allowed to use the full personal-account tool and group operator. */
+	fullAccessFrom: string[]
 	dmPolicy: DmPolicy
 	groupPolicy: GroupPolicy
 	/** Group sender allowlist. When omitted, allowFrom is used as fallback. */
@@ -301,6 +303,23 @@ function normalizeGroups(value: unknown): Record<string, GroupConfig> {
 	return groups
 }
 
+function fullAccessFrom(value: unknown): string[] {
+	return (maybeNormalizeList(value) ?? []).filter(
+		(id) => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)),
+	)
+}
+
+/** Full account access needs both command authorization and explicit staff trust. */
+export function isFullAccessAccount(
+	config: Pick<PluginConfig, "prioritySenders" | "fullAccessFrom">,
+	senderId: string,
+): boolean {
+	const id = normalizeIdentifier(senderId)
+	if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return false
+	if (Object.values(config.prioritySenders ?? {}).includes(id)) return true
+	return (config.fullAccessFrom ?? []).includes(id)
+}
+
 function prioritySenders(value: unknown): PluginConfig["prioritySenders"] {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return
 	const result: Partial<Record<PriorityRole, string>> = {}
@@ -370,6 +389,7 @@ export function resolveConfig(raw: Record<string, any>): PluginConfig {
 					),
 				]
 			: [],
+		fullAccessFrom: fullAccessFrom(raw.fullAccessFrom),
 		dmPolicy,
 		groupPolicy,
 		groupAllowFrom,

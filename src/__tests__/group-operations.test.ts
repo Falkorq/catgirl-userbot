@@ -29,6 +29,7 @@ const base = {
 	groupOperations: true,
 	groupAllowFrom: ["*"],
 	allowFrom: [...opIds, "17"],
+	fullAccessFrom: ["16"],
 	groups: { [room]: { enabled: true, moderation: false }, [other]: { enabled: true } },
 	prioritySenders: { owner: "11", reviewer: "12", moderator: "13" },
 	publications: [pub],
@@ -95,9 +96,11 @@ function setup(text: string, extra: Partial<GroupSource> = {}) {
 	peerCache.clear(s.accountId)
 	return { op: createGroupOperation(s), c, s, client, calls }
 }
-it("admits every explicitly authorized DM sender but never grants authority through a wildcard, a role or a chat-only DM", () => {
+it("admits only priority staff or explicitly full-access command senders, never extra command IDs, wildcards, roles or chat-only DMs", () => {
 	const c = resolveConfig(base)
-	for (const id of opIds) assert.equal(authorizedOperator(cfg, c, room, id), true)
+	for (const id of ["11", "12", "13", "16"])
+		assert.equal(authorizedOperator(cfg, c, room, id), true, id)
+	for (const id of ["14", "15"]) assert.equal(authorizedOperator(cfg, c, room, id), false, id)
 	assert.equal(authorizedOperator(cfg, c, room, "17"), false)
 	assert.equal(
 		authorizedOperator({ commands: { allowFrom: { [channel]: ["*"] } } }, c, room, "16"),
@@ -106,6 +109,31 @@ it("admits every explicitly authorized DM sender but never grants authority thro
 	assert.equal(authorizedOperator(cfg, c, "-10097531", "16"), false)
 	assert.equal(authorizedOperator(cfg, { ...c, allowFrom: [] }, room, "16"), false)
 	assert.equal(authorizedOperator(cfg, { ...c, groupOperations: false }, room, "16"), false)
+	// Real host shape: three priority staff and three extra commands.allowFrom IDs.
+	const hostCfg = {
+		commands: {
+			allowFrom: {
+				[channel]: [
+					"803489862",
+					"857932412",
+					"6851862358",
+					"6640457762",
+					"989655080",
+					"8551147932",
+				],
+			},
+		},
+	}
+	const hostConfig = resolveConfig({
+		...base,
+		allowFrom: ["803489862", "857932412", "6851862358", "6640457762", "989655080", "8551147932"],
+		fullAccessFrom: [],
+		prioritySenders: { owner: "6851862358", reviewer: "857932412", moderator: "803489862" },
+	})
+	for (const id of ["6851862358", "857932412", "803489862"])
+		assert.equal(authorizedOperator(hostCfg, hostConfig, room, id), true, id)
+	for (const id of ["6640457762", "989655080", "8551147932"])
+		assert.equal(authorizedOperator(hostCfg, hostConfig, room, id), false, id)
 })
 it("updates the account from a verified group photo or exact local reply, once", async () => {
 	for (const patch of [

@@ -8,6 +8,8 @@ import {
 	describeMcpTool,
 	listMcpTools,
 	loadMcpToolCatalog,
+	MCP_SAFE_WRITE_TOOLS,
+	mcpToolRequiresConfirmation,
 	normalizeMcpActionName,
 	parseMcpToolParams,
 } from "../mcp-tools.js"
@@ -95,11 +97,104 @@ describe("mcp-telegram bridge", () => {
 		await assert.rejects(callMcpTool({ catalog, action: "logout" }), /disabled in this integration/)
 	})
 
-	it("requires confirmation for destructive actions", async () => {
+	it("requires confirmation for every consequential write and defaults future tools to confirm", async () => {
 		const catalog = await loadCatalog()
-		await assert.rejects(
-			callMcpTool({ catalog, action: "delete-message", args: { chatId: "@test", messageId: 1 } }),
-			/Ask the owner explicitly/,
-		)
+		const mustConfirm = [
+			"telegram-delete-message",
+			"telegram-update-profile",
+			"telegram-set-profile-photo",
+			"telegram-set-personal-channel",
+			"telegram-create-invite-link",
+			"telegram-edit-group",
+			"telegram-toggle-anti-spam",
+			"telegram-toggle-prehistory-hidden",
+			"telegram-approve-join-request",
+			"telegram-create-group",
+			"telegram-join-chat",
+			"telegram-invite-to-group",
+			"telegram-create-topic",
+			"telegram-edit-topic",
+			"telegram-forward-message",
+			"telegram-send-scheduled",
+			"telegram-send-story",
+			"telegram-set-chat-reactions",
+			"telegram-unban-user",
+			"telegram-ban-user",
+			"telegram-kick-user",
+			"telegram-send-paid-reaction",
+		]
+		for (const name of mustConfirm) {
+			const tool = catalog.get(name)
+			assert.ok(tool, name)
+			assert.equal(MCP_SAFE_WRITE_TOOLS.has(name), false, name)
+			assert.equal(mcpToolRequiresConfirmation(tool), true, name)
+			await assert.rejects(callMcpTool({ catalog, action: name }), /confirm=true/, name)
+		}
+		for (const tool of catalog.values()) {
+			const readOnly = tool.annotations?.readOnlyHint === true
+			if (readOnly || MCP_SAFE_WRITE_TOOLS.has(tool.name)) continue
+			assert.equal(mcpToolRequiresConfirmation(tool), true, tool.name)
+		}
+		for (const name of [
+			"telegram-read-messages",
+			"telegram-send-message",
+			"telegram-send-reaction",
+		]) {
+			const tool = catalog.get(name)
+			assert.ok(tool, name)
+			assert.equal(mcpToolRequiresConfirmation(tool), false, name)
+		}
+	})
+
+	it("gates unknown future write tools and keeps confirmed benign sends working", async () => {
+		const calls: string[] = []
+		const catalog = new Map([
+			[
+				"telegram-future-write",
+				{
+					name: "telegram-future-write",
+					description: "future",
+					inputSchema: {},
+					annotations: {},
+					handler: async () => {
+						calls.push("future")
+						return { content: [{ type: "text", text: "ok" }] }
+					},
+				},
+			],
+			[
+				"telegram-send-message",
+				{
+					name: "telegram-send-message",
+					description: "send",
+					inputSchema: {},
+					annotations: {},
+					handler: async () => {
+						calls.push("send")
+						return { content: [{ type: "text", text: "sent" }] }
+					},
+				},
+			],
+		])
+		await assert.rejects(callMcpTool({ catalog, action: "future-write" }), /confirm=true/)
+		assert.deepEqual(calls, [])
+		const sent = await callMcpTool({ catalog, action: "send-message" })
+		assert.equal(sent.content[0]?.type, "text")
+		const done = await callMcpTool({ catalog, action: "future-write", confirm: true })
+		assert.equal(done.content[0]?.type, "text")
+		assert.deepEqual(calls, ["send", "future"])
+	})
+
+	it("coerces numeric strings inside array fields", async () => {
+		const catalog = await loadCatalog()
+		const tool = catalog.get("telegram-delete-message")
+		assert.ok(tool)
+		const params = parseMcpToolParams(tool, {
+			chatId: "@test",
+			messageIds: ["123", "124"],
+		})
+		assert.deepEqual(params.messageIds, [123, 124])
+		const single = parseMcpToolParams(tool, { chatId: "@test", messageIds: "125" })
+		assert.deepEqual(single.messageIds, [125])
 	})
 })

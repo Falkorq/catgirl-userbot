@@ -13,6 +13,7 @@ import { readChannelFeed, readPostReplies } from "./channel-replies.js"
 import {
 	isCommandAuthorized,
 	isDmAllowed,
+	isFullAccessAccount,
 	isGroupChatAllowed,
 	isGroupSenderAllowed,
 	normalizeIdentifier,
@@ -109,6 +110,7 @@ export function authorizedOperator(
 		/^[1-9]\d*$/.test(actor) &&
 		entries.some((v) => v != null && normalizeIdentifier(String(v)) === actor) &&
 		isCommandAuthorized(cfg, actor, channel) &&
+		isFullAccessAccount(c, actor) &&
 		isDmAllowed(c, actor) &&
 		c.allowFrom.includes(actor) &&
 		!!c.groups[room] &&

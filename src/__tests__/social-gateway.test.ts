@@ -1400,6 +1400,32 @@ for (const moderation of [true, false]) {
 	})
 }
 
+it("does not swallow moderation command names in a group with moderation disabled", async (t) => {
+	const { inbound, turns, staffActions, sent } = await start(
+		t,
+		["7"],
+		false,
+		false,
+		0,
+		undefined,
+		false,
+		false,
+		0,
+		false,
+		false,
+		false,
+		false,
+		true,
+	)
+	await inbound(17, "/warn @user 3 раза")
+	await inbound(17, "/history")
+	assert.equal(turns.length, 2)
+	assert.equal(turns[0].RawBody, "/warn @user 3 раза")
+	assert.equal(turns[1].RawBody, "/history")
+	assert.deepEqual(staffActions, [])
+	assert.deepEqual(sent, [])
+})
+
 for (const pacing of [false, true])
 	it(`sends a native post in one piece through the gateway with pacing ${pacing}`, async (t) => {
 		const { inbound, turns, sent, split, native } = await start(
@@ -2823,12 +2849,18 @@ it("does not grant priority to a configured ID absent from the channel command a
 	assert.deepEqual(turns, [])
 })
 
-it("respects disabled moderation even for the owner", async (t) => {
-	const { inbound, turns } = await start(t, ["7"], false)
+it("respects disabled moderation even for the owner and leaves /warn to ordinary chat", async (t) => {
+	const { inbound, turns, sent, moderationStore } = await start(t, ["7"], false)
 	await inbound(7, request)
 	await inbound(7, "/warn @username")
 	await inbound(20, pitch)
-	assert.deepEqual(turns, [])
+	assert.deepEqual(
+		turns.map((turn) => turn.RawBody),
+		["/warn @username"],
+	)
+	assert.deepEqual(sent, [])
+	assert.deepEqual((await moderationStore()).records, {})
+	assert.deepEqual((await moderationStore()).history, [])
 })
 
 it("offers an unsolicited pitch for review without treating a quotation as another violation", async (t) => {

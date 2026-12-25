@@ -14,6 +14,7 @@ const config = resolveConfig({
 	groupOperations: true,
 	groups: { [room.chatId]: { allowFrom: ["*"] } },
 	allowFrom: [room.senderId],
+	fullAccessFrom: [room.senderId],
 	publications: [publication],
 })
 const cfg = { commands: { allowFrom: { "telegram-userbot": [room.senderId] } } }

@@ -94,7 +94,41 @@ const HIGH_RISK_WRITE_TOOLS = new Set([
 	"telegram-kick-user",
 ])
 
+// Non-read-only tools that are ordinary chat sends/edits or read-state updates.
+// Every other write tool requires explicit confirmation, so new catalog tools
+// are gated by default.
+export const MCP_SAFE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+	"telegram-send-message",
+	"telegram-send-file",
+	"telegram-send-album",
+	"telegram-send-reaction",
+	"telegram-send-sticker",
+	"telegram-send-voice",
+	"telegram-send-video-note",
+	"telegram-send-dice",
+	"telegram-send-location",
+	"telegram-send-contact",
+	"telegram-send-venue",
+	"telegram-send-typing",
+	"telegram-edit-message",
+	"telegram-mark-as-read",
+	"telegram-mark-dialog-unread",
+	"telegram-get-unread-mentions",
+	"telegram-get-unread-reactions",
+	"telegram-read-stories",
+])
+
 const PAID_TOOL_PATTERN = /paid-reaction|stars|gift|topup|top-up|subscription|premium/i
+
+export function mcpToolRequiresConfirmation(
+	tool: Pick<CapturedMcpTool, "name" | "annotations">,
+): boolean {
+	if (tool.annotations?.readOnlyHint === true) return false
+	if (tool.annotations?.destructiveHint === true || HIGH_RISK_WRITE_TOOLS.has(tool.name))
+		return true
+	if (PAID_TOOL_PATTERN.test(tool.name)) return true
+	return !MCP_SAFE_WRITE_TOOLS.has(tool.name)
+}
 
 let toolsModulePromise: Promise<ToolsModule> | null = null
 const catalogCache = new WeakMap<object, Promise<McpToolCatalog>>()
@@ -264,7 +298,8 @@ function normalizeFieldAliases(
 }
 
 function coerceFieldValue(schema: McpSchemaField, value: unknown): unknown {
-	const type = unwrapSchema(schema)._def?.type
+	const current = unwrapSchema(schema)
+	const type = current._def?.type
 	if (type === "string" && typeof value === "number") return String(value)
 	if (type === "number" && typeof value === "string" && value.trim()) {
 		const parsed = Number(value)
@@ -273,7 +308,11 @@ function coerceFieldValue(schema: McpSchemaField, value: unknown): unknown {
 	if (type === "boolean" && (value === "true" || value === "false")) {
 		return value === "true"
 	}
-	if (type === "array" && !Array.isArray(value) && value !== undefined) return [value]
+	if (type === "array" && value !== undefined) {
+		const items = Array.isArray(value) ? value : [value]
+		const element = current._def?.element
+		return element ? items.map((item) => coerceFieldValue(element, item)) : items
+	}
 	return value
 }
 
@@ -398,17 +437,22 @@ export async function callMcpTool(params: {
 	}
 	const readOnly = tool.annotations?.readOnlyHint === true
 	const paid = !readOnly && PAID_TOOL_PATTERN.test(tool.name)
-	const destructive =
-		tool.annotations?.destructiveHint === true || HIGH_RISK_WRITE_TOOLS.has(tool.name)
-	if ((paid || destructive) && params.confirm !== true) {
+	if (mcpToolRequiresConfirmation(tool) && params.confirm !== true) {
 		const reason = paid
 			? "This action can spend Telegram Stars or change paid subscriptions"
-			: "This action is destructive"
+			: "This action changes Telegram account or chat state"
 		throw new Error(
 			`[telegram-userbot] ${reason}. Ask the owner explicitly, then repeat with confirm=true.`,
 		)
 	}
-	const parsed = parseMcpToolParams(tool, params.args ?? {})
+	const args = params.args ?? {}
+	const input =
+		params.confirm === true &&
+		Object.hasOwn(tool.inputSchema, "confirm") &&
+		args.confirm === undefined
+			? { ...args, confirm: true }
+			: args
+	const parsed = parseMcpToolParams(tool, input)
 	const result = await tool.handler(parsed)
 	const mapped = mapResult(tool, result)
 	if (tool.name === "telegram-send-message") {
@@ -447,7 +491,8 @@ export const TELEGRAM_USERBOT_TOOL_PARAMETERS = Type.Object({
 	),
 	confirm: Type.Optional(
 		Type.Boolean({
-			description: "Set true only after the user explicitly approved a destructive or paid action.",
+			description:
+				"Set true only after the user explicitly approved a destructive, paid or account/chat-changing action.",
 		}),
 	),
 })

@@ -141,16 +141,12 @@ export function isRoomActionAllowed(raw: Args, chatId: string): boolean {
 		args[field] = value
 	}
 	if (!exactRoom(args.chatId, chatId)) return false
-	if (fields.includes("userId") && !positive(args.userId)) {
-		const canResolve =
-			action === "check-profile-marker" || (action === "ban-user" && args.duration === undefined)
-		if (
-			!canResolve ||
-			typeof args.userId !== "string" ||
-			!/^@[a-z][a-z0-9_]{1,63}$/iu.test(args.userId)
-		)
-			return false
-	}
+	if (
+		fields.includes("userId") &&
+		!positive(args.userId) &&
+		!(typeof args.userId === "string" && /^@[a-z][a-z0-9_]{1,63}$/iu.test(args.userId))
+	)
+		return false
 	if (fields.includes("messageId") && !positive(args.messageId)) return false
 	if (fields.includes("topicId") && !positive(args.topicId)) return false
 	if (action === "delete-message") {
@@ -158,7 +154,7 @@ export function isRoomActionAllowed(raw: Args, chatId: string): boolean {
 		if (
 			!ids.length ||
 			ids.length > MODERATION_MAX_DELETE_IDS ||
-			!Array.from(ids).every((v) => typeof v === "number" && positive(v))
+			!Array.from(ids).every((v) => positive(v))
 		)
 			return false
 	}

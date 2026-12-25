@@ -129,23 +129,52 @@ describe("telegram-userbot message actions", () => {
 		assert.equal(isFileReferenceExpiredError(new Error("FLOOD_WAIT_5")), false)
 	})
 
-	it("gives full-tool access to direct owner and trusted sessions only", () => {
+	it("gives full-tool access to direct owner, priority staff and explicit allowlist only", () => {
+		const channel = "telegram-userbot"
 		const cfg = {
 			commands: {
-				allowFrom: { "telegram-userbot": ["111", "222"] },
+				allowFrom: {
+					[channel]: [
+						"6851862358",
+						"857932412",
+						"803489862",
+						"6640457762",
+						"989655080",
+						"8551147932",
+					],
+				},
+			},
+			channels: {
+				[channel]: {
+					prioritySenders: {
+						owner: "6851862358",
+						reviewer: "857932412",
+						moderator: "803489862",
+					},
+					fullAccessFrom: ["989655080"],
+					allowFrom: ["*"],
+				},
 			},
 		} as Parameters<typeof isFullAccessToolContext>[1]
-
+		const direct = (sender: string) => ({
+			agentId: "userbot",
+			requesterSenderId: sender,
+			sessionKey: `agent:userbot:telegram-userbot:direct:${sender}`,
+		})
+		for (const staff of ["6851862358", "857932412", "803489862", "989655080"]) {
+			assert.equal(isFullAccessToolContext(direct(staff), cfg), true, staff)
+		}
+		for (const extra of ["6640457762", "8551147932", "555"]) {
+			assert.equal(isFullAccessToolContext(direct(extra), cfg), false, extra)
+			assert.equal(
+				isFullAccessToolContext({ ...direct(extra), senderIsOwner: true }, cfg),
+				false,
+				extra,
+			)
+		}
 		assert.equal(
 			isFullAccessToolContext(
-				{ agentId: "userbot", requesterSenderId: "111", sessionKey: "group:-1" },
-				cfg,
-			),
-			false,
-		)
-		assert.equal(
-			isFullAccessToolContext(
-				{ agentId: "userbot", requesterSenderId: "999", sessionKey: "group:-1" },
+				{ agentId: "userbot", requesterSenderId: "6851862358", sessionKey: "group:-1" },
 				cfg,
 			),
 			false,
@@ -171,10 +200,38 @@ describe("telegram-userbot message actions", () => {
 		assert.equal(isFullAccessToolContext({ agentId: "main", senderIsOwner: true }, cfg), false)
 	})
 
+	it("does not treat a wildcard fullAccessFrom entry as full account access", () => {
+		const cfg = {
+			commands: { allowFrom: { "telegram-userbot": ["555"] } },
+			channels: {
+				"telegram-userbot": {
+					allowFrom: ["*"],
+					fullAccessFrom: ["*"],
+				},
+			},
+		} as Parameters<typeof isFullAccessToolContext>[1]
+		assert.equal(
+			isFullAccessToolContext(
+				{
+					agentId: "userbot",
+					requesterSenderId: "555",
+					sessionKey: "agent:userbot:telegram-userbot:direct:555",
+				},
+				cfg,
+			),
+			false,
+		)
+	})
+
 	it("keeps a chat-only DM out of account tools even with inherited owner metadata", () => {
 		const cfg = {
 			commands: { allowFrom: { "telegram-userbot": ["111"] } },
-			channels: { "telegram-userbot": { allowFrom: ["111", "1112"] } },
+			channels: {
+				"telegram-userbot": {
+					allowFrom: ["111", "1112"],
+					prioritySenders: { owner: "111" },
+				},
+			},
 		} as Parameters<typeof isFullAccessToolContext>[1]
 		const guest = { agentId: "userbot", sessionKey: "agent:userbot:telegram-userbot:direct:1112" }
 		for (const requesterSenderId of ["1112", "111", undefined]) {

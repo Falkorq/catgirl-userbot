@@ -27,6 +27,7 @@ function fixture(text = "юки прочитай что там ответили 
 	const config = resolveConfig({
 		groupOperations: true,
 		allowFrom: [actor],
+		fullAccessFrom: [actor],
 		groups: { [room]: { allowFrom: ["*"] } },
 		publications: [feed],
 	})

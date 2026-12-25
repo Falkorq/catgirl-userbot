@@ -113,6 +113,7 @@ import {
 	isChatAllowed,
 	isCommandAuthorized,
 	isDmAllowed,
+	isFullAccessAccount,
 	isGroupChatAllowed,
 	isGroupSenderAllowed,
 	normalizeChatId,
@@ -272,6 +273,7 @@ import {
 	type ModerationToolContextLike,
 	markWarnMuted,
 	normalizeModerationActionName,
+	type ProtectedTargetReason,
 	parseModerationTargetArgs,
 	protectedTargetLabel,
 	readModerationChatArg,
@@ -452,6 +454,10 @@ const TELEGRAM_USERBOT_CONFIG_SCHEMA = {
 			apiHash: { type: "string", writeOnly: true },
 			sessionString: { type: "string", writeOnly: true },
 			allowFrom: {
+				type: "array",
+				items: { type: "string" },
+			},
+			fullAccessFrom: {
 				type: "array",
 				items: { type: "string" },
 			},
@@ -3049,17 +3055,33 @@ function fullAccessIds(cfg: OpenClawConfig): string[] {
 	return Array.from(ids)
 }
 
-function isFullAccessSession(sessionKey: string | undefined, cfg: OpenClawConfig): boolean {
+function isFullAccessSession(
+	sessionKey: string | undefined,
+	cfg: OpenClawConfig,
+	accountConfig?: PluginConfig,
+): boolean {
 	if (!sessionKey) return false
 	if (sessionKey === "agent:userbot:main") return true
 	const peer = directUserbotPeer(sessionKey)
-	return !!peer && isCommandAuthorized(cfg, peer, CHANNEL_ID)
+	return !!peer && hasFullAccountAccess(cfg, peer, accountConfig)
 }
 
 function directUserbotPeer(key?: string) {
 	return /^agent:userbot:telegram-userbot:(?:[^:]+:)?(?:direct|user):([1-9]\d*)(?::thread:[^:]+)?$/u.exec(
 		key ?? "",
 	)?.[1]
+}
+
+function hasFullAccountAccess(
+	cfg: OpenClawConfig,
+	senderId: string,
+	accountConfig?: PluginConfig,
+): boolean {
+	const id = normalizeIdentifier(senderId)
+	if (!/^[1-9]\d*$/.test(id)) return false
+	if (!isCommandAuthorized(cfg, id, CHANNEL_ID)) return false
+	const resolved = accountConfig ?? resolveConfig(resolveRawAccountConfig(cfg, undefined).raw)
+	return isFullAccessAccount(resolved, id)
 }
 
 function isFullAccessToolContext(
@@ -3070,6 +3092,7 @@ function isFullAccessToolContext(
 		senderIsOwner?: boolean
 	},
 	cfg: OpenClawConfig,
+	accountConfig?: PluginConfig,
 ): boolean {
 	if (ctx.agentId !== "userbot") return false
 	// The full account surface must never be offered on a group turn.
@@ -3079,11 +3102,11 @@ function isFullAccessToolContext(
 	if (direct)
 		return (
 			(!sender || normalizeIdentifier(sender) === direct) &&
-			isCommandAuthorized(cfg, direct, CHANNEL_ID)
+			hasFullAccountAccess(cfg, direct, accountConfig)
 		)
-	if (sender) return isCommandAuthorized(cfg, sender, CHANNEL_ID)
+	if (sender) return hasFullAccountAccess(cfg, sender, accountConfig)
 	if (ctx.senderIsOwner === true) return true
-	return isFullAccessSession(ctx.sessionKey, cfg)
+	return isFullAccessSession(ctx.sessionKey, cfg, accountConfig)
 }
 
 type TelegramUserbotToolParams = Static<typeof TELEGRAM_USERBOT_TOOL_PARAMETERS>
@@ -3211,6 +3234,45 @@ async function resolveTargetUserId(client: TelegramClient, raw: string): Promise
 	throw new Error(`Target "${raw}" is not a Telegram user`)
 }
 
+async function resolveModerationToolTarget(params: {
+	client: TelegramClient
+	args: Record<string, unknown>
+	action: string
+}): Promise<{ chatId: string; userId: string }> {
+	const rawUser = readModerationUserArg(params.args)
+	if (!rawUser) return parseModerationTargetArgs(params.args)
+	const trimmed = rawUser.trim()
+	if (/^\d+$/.test(normalizeIdentifier(trimmed)) || !/^@[a-z][a-z0-9_]{1,63}$/iu.test(trimmed))
+		return parseModerationTargetArgs(params.args)
+	const { chatId } = parseModerationTargetArgs({ ...params.args, userId: "1" })
+	let resolved: string
+	try {
+		resolved = await resolveTargetUserId(params.client, trimmed)
+	} catch {
+		throw new Error(
+			`[telegram-userbot] Could not find Telegram user ${trimmed} for ${params.action}. Check the @username; no action taken.`,
+		)
+	}
+	let participant: TelegramParticipantInfo
+	try {
+		participant = await resolveChatParticipant(params.client, chatId, resolved)
+	} catch (error) {
+		if (isParticipantNotFoundError(error)) {
+			participant = { role: "not_participant", userId: resolved }
+		} else {
+			throw new Error(
+				`[telegram-userbot] Could not verify whether ${trimmed} is a participant of this group; refusing ${params.action}: ${redactTelegramText(errorMessageOf(error))}`,
+			)
+		}
+	}
+	if (participant.role === "not_participant" || participant.role === "left") {
+		throw new Error(
+			`[telegram-userbot] ${trimmed} is not a participant of this group. No action taken.`,
+		)
+	}
+	return parseModerationTargetArgs({ ...params.args, userId: resolved })
+}
+
 function actionVerb(action: string): string {
 	switch (action) {
 		case "ban-user":
@@ -3226,6 +3288,43 @@ function actionVerb(action: string): string {
 	}
 }
 
+function protectedTargetRefusal(
+	action: string,
+	targetUserId: string,
+	reason: ProtectedTargetReason,
+): Error {
+	return new Error(
+		`[telegram-userbot] Refusing to ${actionVerb(action)} protected user ${targetUserId} (${protectedTargetLabel(reason)}). Never ban, kick, warn, restrict or delete the owner, trusted staff, Yuki or Telegram admins. Report admin violations to the local moderators named in this group's rules.`,
+	)
+}
+
+async function resolveSelfIdOrRefuse(client: TelegramClient, action: string): Promise<string> {
+	try {
+		return await resolveSelfUserId(client)
+	} catch (error) {
+		throw new Error(
+			`[telegram-userbot] Could not verify Yuki's own Telegram account; refusing ${action}: ${redactTelegramText(errorMessageOf(error))}`,
+		)
+	}
+}
+
+async function assertIdentityNotProtected(params: {
+	client: TelegramClient
+	cfg: OpenClawConfig
+	targetUserId: string
+	action: string
+}): Promise<void> {
+	const targetUserId = normalizeIdentifier(params.targetUserId)
+	const selfId = await resolveSelfIdOrRefuse(params.client, params.action)
+	const reason = classifyProtectedTarget({
+		userId: targetUserId,
+		trustedIds: trustedModerationIds(params.cfg),
+		selfId,
+		isTelegramAdmin: false,
+	})
+	if (reason) throw protectedTargetRefusal(params.action, targetUserId, reason)
+}
+
 async function assertUserNotProtected(params: {
 	client: TelegramClient
 	cfg: OpenClawConfig
@@ -3234,14 +3333,7 @@ async function assertUserNotProtected(params: {
 	action: string
 }): Promise<TelegramParticipantInfo> {
 	const targetUserId = normalizeIdentifier(params.targetUserId)
-	let selfId: string
-	try {
-		selfId = await resolveSelfUserId(params.client)
-	} catch (error) {
-		throw new Error(
-			`[telegram-userbot] Could not verify Yuki's own Telegram account; refusing ${params.action}: ${redactTelegramText(errorMessageOf(error))}`,
-		)
-	}
+	const selfId = await resolveSelfIdOrRefuse(params.client, params.action)
 	let participant: TelegramParticipantInfo
 	try {
 		participant = await resolveChatParticipant(params.client, params.chatId, targetUserId)
@@ -3262,11 +3354,7 @@ async function assertUserNotProtected(params: {
 		selfId,
 		isTelegramAdmin: isTelegramAdminRole(participant.role),
 	})
-	if (reason) {
-		throw new Error(
-			`[telegram-userbot] Refusing to ${actionVerb(params.action)} protected user ${targetUserId} (${protectedTargetLabel(reason)}). Never ban, kick, warn, restrict or delete the owner, trusted staff, Yuki or Telegram admins. Report admin violations to the local moderators named in this group's rules.`,
-		)
-	}
+	if (reason) throw protectedTargetRefusal(params.action, targetUserId, reason)
 	return participant
 }
 
@@ -3451,6 +3539,7 @@ async function applyWarnUser(params: {
 	restricted: boolean
 	mutedUntil?: string
 	restrictError?: string
+	existingRestriction?: boolean
 }> {
 	const now = params.now ?? new Date()
 	const participant = await assertUserNotProtected({
@@ -3514,6 +3603,30 @@ async function applyWarnUser(params: {
 		}
 	}
 	const spec = buildTemporaryRestrictSpec(now.getTime())
+	if (participant.role === "restricted") {
+		const existingUntilMs =
+			participant.bannedUntil !== undefined
+				? participant.bannedUntil * 1000
+				: Number.POSITIVE_INFINITY
+		if (existingUntilMs >= spec.untilDate * 1000) {
+			return {
+				count: outcome.count,
+				threshold: outcome.threshold,
+				restricted: false,
+				existingRestriction: true,
+				...(Number.isFinite(existingUntilMs)
+					? { mutedUntil: new Date(existingUntilMs).toISOString() }
+					: {}),
+			}
+		}
+	} else if (participant.role === "banned") {
+		return {
+			count: outcome.count,
+			threshold: outcome.threshold,
+			restricted: false,
+			existingRestriction: true,
+		}
+	}
 	try {
 		await assertYukiCanBan(params.client, params.chatId)
 		await applyRestrictionRights(params.client, params.chatId, params.userId, {
@@ -3579,6 +3692,8 @@ async function executeWarnUser(params: {
 		text += ` User temporarily restricted (read-only) until ${outcome.mutedUntil} (${MODERATION_RESTRICT_HOURS}h).`
 	} else if (outcome.mutedUntil) {
 		text += ` User is already restricted until ${outcome.mutedUntil}.`
+	} else if (outcome.existingRestriction) {
+		text += " User already has a longer restriction; no new restriction applied."
 	} else {
 		text += " No restriction applied yet."
 	}
@@ -3591,6 +3706,7 @@ async function executeWarnUser(params: {
 			count: outcome.count,
 			threshold: outcome.threshold,
 			restricted: outcome.restricted,
+			...(outcome.existingRestriction ? { existingRestriction: true } : {}),
 			...(outcome.mutedUntil ? { mutedUntil: outcome.mutedUntil } : {}),
 		},
 	}
@@ -3696,20 +3812,59 @@ async function assertMcpActionTargetsNotProtected(params: {
 	actionKey: string
 	args: Record<string, unknown>
 }): Promise<{ chatId: string; targetUserId: string; alreadyBanned: boolean } | undefined> {
-	if (params.actionKey === "ban-user" || params.actionKey === "kick-user") {
+	if (
+		params.actionKey === "ban-user" ||
+		params.actionKey === "kick-user" ||
+		params.actionKey === "unban-user"
+	) {
 		const chatRaw = readModerationChatArg(params.args)
 		const userRaw = readModerationUserArg(params.args)
-		if (!chatRaw || !userRaw) throw new Error("Missing moderation target.")
+		if (!chatRaw || !userRaw)
+			throw new Error(
+				"[telegram-userbot] Missing moderation target: provide chatId and userId or @username.",
+			)
 		const parsedChat = parseTelegramTarget(chatRaw)
-		const chatTarget = parsedChat?.chatId ?? chatRaw.trim()
-		const targetUserId = await resolveTargetUserId(params.client, userRaw)
-		const participant = await assertUserNotProtected({
-			client: params.client,
-			cfg: params.cfg,
-			chatId: chatTarget,
-			targetUserId,
-			action: params.actionKey,
-		})
+		if (parsedChat?.chatType !== "group" || !/^-\d+$/.test(parsedChat.chatId))
+			throw new Error(
+				"[telegram-userbot] Moderation actions require a numeric group chatId (for example -100...).",
+			)
+		const chatTarget = parsedChat.chatId
+		const handleTarget = !/^\d+$/u.test(normalizeIdentifier(userRaw))
+		let targetUserId: string
+		try {
+			targetUserId = await resolveTargetUserId(params.client, userRaw)
+		} catch {
+			throw new Error(
+				`[telegram-userbot] Could not find Telegram user ${userRaw.trim()} in this group for ${params.actionKey}. Check the @username or numeric ID; no action taken.`,
+			)
+		}
+		let participant: TelegramParticipantInfo
+		if (params.actionKey === "unban-user") {
+			try {
+				participant = await resolveChatParticipant(params.client, chatTarget, targetUserId)
+			} catch (error) {
+				if (isParticipantNotFoundError(error)) {
+					participant = { role: "not_participant", userId: targetUserId }
+				} else {
+					throw new Error(
+						`[telegram-userbot] Could not verify whether user ${targetUserId} is a participant; refusing unban-user: ${redactTelegramText(errorMessageOf(error))}`,
+					)
+				}
+			}
+		} else {
+			participant = await assertUserNotProtected({
+				client: params.client,
+				cfg: params.cfg,
+				chatId: chatTarget,
+				targetUserId,
+				action: params.actionKey,
+			})
+		}
+		if (handleTarget && (participant.role === "not_participant" || participant.role === "left")) {
+			throw new Error(
+				`[telegram-userbot] ${userRaw.trim()} is not a participant of this group. No action taken.`,
+			)
+		}
 		return { chatId: chatTarget, targetUserId, alreadyBanned: participant.role === "banned" }
 	}
 	if (params.actionKey === "delete-message") {
@@ -3718,6 +3873,7 @@ async function assertMcpActionTargetsNotProtected(params: {
 		if (!chatRaw || messageIds.length === 0) throw new Error("Missing delete target.")
 		const parsedChat = parseTelegramTarget(chatRaw)
 		const chatTarget = parsedChat?.chatId ?? chatRaw.trim()
+		const directChat = parsedChat?.chatType === "direct" && /^[1-9]\d*$/.test(chatTarget)
 		const peer = await resolveInputPeer(params.client, params.accountId, chatTarget)
 		const messages = await params.client.getMessages(peer, { ids: messageIds })
 		const verified = new Set(
@@ -3743,13 +3899,22 @@ async function assertMcpActionTargetsNotProtected(params: {
 				throw new Error("Unknown message author. Nothing deleted.")
 			if (seenSenders.has(senderId)) continue
 			seenSenders.add(senderId)
-			await assertUserNotProtected({
-				client: params.client,
-				cfg: params.cfg,
-				chatId: chatTarget,
-				targetUserId: senderId,
-				action: "delete-message",
-			})
+			if (directChat) {
+				await assertIdentityNotProtected({
+					client: params.client,
+					cfg: params.cfg,
+					targetUserId: senderId,
+					action: "delete-message",
+				})
+			} else {
+				await assertUserNotProtected({
+					client: params.client,
+					cfg: params.cfg,
+					chatId: chatTarget,
+					targetUserId: senderId,
+					action: "delete-message",
+				})
+			}
 		}
 	}
 	return undefined
@@ -3933,7 +4098,10 @@ async function handleGroupModerationCommand(params: {
 			await sendReply(GROUP_MODERATION_REFUSALS.protectedTarget)
 			return
 		}
-		if (participant.role === "not_participant" || participant.role === "left") {
+		if (
+			(participant.role === "not_participant" || participant.role === "left") &&
+			plan.command !== "history"
+		) {
 			await sendReply(GROUP_MODERATION_REFUSALS.notFound)
 			return
 		}
@@ -3941,6 +4109,10 @@ async function handleGroupModerationCommand(params: {
 			if (plan.command === "ban") {
 				await params.afterBan?.(targetUserId, false)
 				await sendReply("уже забанен")
+				return
+			}
+			if (plan.command === "unmute") {
+				await sendReply(GROUP_MODERATION_REFUSALS.unmuteBanned)
 				return
 			}
 			if (
@@ -3953,6 +4125,10 @@ async function handleGroupModerationCommand(params: {
 				await sendReply(GROUP_MODERATION_REFUSALS.notFound)
 				return
 			}
+		}
+		if (plan.command === "unban" && participant.role === "restricted") {
+			await sendReply(GROUP_MODERATION_REFUSALS.unbanRestricted)
+			return
 		}
 	} else if (plan.command !== "history") {
 		await sendReply(GROUP_MODERATION_REFUSALS.missingTarget)
@@ -4072,6 +4248,12 @@ async function handleGroupModerationCommand(params: {
 				return {
 					ok: true,
 					text: `варн ${outcome.count}/${outcome.threshold}, уже мут до ${outcome.mutedUntil}`,
+				}
+			}
+			if (!outcome.restricted && outcome.existingRestriction) {
+				return {
+					ok: true,
+					text: `варн ${outcome.count}/${outcome.threshold}, уже ограничен`,
 				}
 			}
 			return {
@@ -4284,7 +4466,7 @@ function operatorArgs(raw: TelegramUserbotToolParams) {
 }
 
 const TELEGRAM_USERBOT_TOOL_PROMPT_GUIDANCE =
-	"In groups, history and moderation are always local. For authorized live requests, use telegram_userbot help for additional profile, scheduling, media and publishing actions. Never relay between rooms using the generic message tool. For check-profile-marker pass chatId and userId and report only the verified verdict. It does not perform any sanction. Never publish private files or other chats. In authorized private sessions telegram_userbot offers account actions including history and global search, albums, forwards, polls, drafts and scheduled messages, inline buttons, stories, profile, privacy, groups, folders and contacts. Start with action=help; use action=help name=<action> for parameters. On turns from ordinary members in an allowed group, telegram_userbot is restricted to moderation in the current chat and only against the triggering sender: allowed actions are warn, ban-user, kick-user, delete-message (destructive; confirm=true required), download-file (current chat only; returns a path under .yuki/downloads) and get-my-role. For ordinary members the target is the triggering sender: omit chatId/userId and pass confirm=true for ban-user/kick-user/delete-message. Never claim a user was warned, banned, kicked or muted unless the tool call actually succeeded; if the tool is unavailable and the violation is real, say a warn/ban from an admin is needed and follow this group's reporting rules. Jokes and playful banter between willing participants (for example answering “буду писать гадости” with “варн уже заряжен”) are not violations — do not call moderation tools for them. Unverified profile suspicions require manual review. Explicit local profile rules are enforced separately by the plugin. Never duplicate that action. Never warn/ban/kick/restrict/delete the owner, all trusted IDs, Yuki/self, or Telegram admins — follow this group's reporting rules for admin violations. Return ordinary replies as final text so the channel can handle timing and quoting. Use the message tool for reactions, stickers and explicitly authorized sends only. If a reaction is rejected, silence is fine. Only use action=sticker emoji=<matching emoji> if it fits. Never replace a reaction with a random sticker. Use recent=true only on an explicit request for a random recent sticker. Staff can request mute-user and timed-ban-user with a duration (e.g. 2h) or unmute-user. Staff can also clear recorded warnings in the current group with action=clear-warn (numeric chatId and userId) when asked to remove a warn (сними варн / убери пред). Never silently substitute a permanent ban. Destructive or paid actions require confirm=true only after explicit approval or the group moderation rules."
+	"In groups, history and moderation are always local. For authorized live requests, use telegram_userbot help for additional profile, scheduling, media and publishing actions. Never relay between rooms using the generic message tool. For check-profile-marker pass chatId and userId and report only the verified verdict. It does not perform any sanction. Never publish private files or other chats. In authorized private sessions telegram_userbot offers account actions including history and global search, albums, forwards, polls, drafts and scheduled messages, inline buttons, stories, profile, privacy, groups, folders and contacts. Start with action=help; use action=help name=<action> for parameters. On turns from ordinary members in an allowed group, telegram_userbot is restricted to moderation in the current chat and only against the triggering sender: allowed actions are warn, ban-user, kick-user, delete-message (destructive; confirm=true required), download-file (current chat only; returns a path under .yuki/downloads) and get-my-role. For ordinary members the target is the triggering sender: omit chatId/userId and pass confirm=true for ban-user/kick-user/delete-message. Never claim a user was warned, banned, kicked or muted unless the tool call actually succeeded; if the tool is unavailable and the violation is real, say a warn/ban from an admin is needed and follow this group's reporting rules. Jokes and playful banter between willing participants (for example answering “буду писать гадости” with “варн уже заряжен”) are not violations — do not call moderation tools for them. Unverified profile suspicions require manual review. Explicit local profile rules are enforced separately by the plugin. Never duplicate that action. Never warn/ban/kick/restrict/delete the owner, all trusted IDs, Yuki/self, or Telegram admins — follow this group's reporting rules for admin violations. Return ordinary replies as final text so the channel can handle timing and quoting. Use the message tool for reactions, stickers and explicitly authorized sends only. If a reaction is rejected, silence is fine. Only use action=sticker emoji=<matching emoji> if it fits. Never replace a reaction with a random sticker. Use recent=true only on an explicit request for a random recent sticker. Staff can request mute-user and timed-ban-user with a duration (e.g. 2h) or unmute-user. Staff can also clear recorded warnings in the current group with action=clear-warn (numeric chatId and userId) when asked to remove a warn (сними варн / убери пред). Never silently substitute a permanent ban. Destructive, paid or other account/chat-changing actions require confirm=true only after explicit approval or the group moderation rules."
 
 const MODERATION_TOOL_DESCRIPTION =
 	"Group moderation surface for the current Telegram group (locked to this chat and the triggering sender; full account control is not available on this turn). Available actions: warn (record a warning for the triggering sender; 3 active warnings within 7 days auto-restrict for 7 days), ban-user and kick-user (only the triggering sender; destructive, confirm=true required), delete-message (only messages authored by the triggering sender in this chat; destructive, confirm=true required), download-file (download an attachment/document from a message in this chat to .yuki/downloads) and get-my-role (read-only, this chat only). chatId and userId may be omitted — the target is the triggering sender in this chat. Profile-marker checks are available only on the trusted staff route, so do not promise a profile check to an ordinary member. Never claim success unless this tool actually returned success. Jokes and playful banter between willing participants are not violations — do not call this tool for them. Unverified profile suspicions need manual review. Local linked-channel checks run separately in the plugin. Never warn/ban/kick/restrict/delete the owner, all trusted IDs, Yuki/self, or Telegram admins. Use action=help for details."
@@ -4374,7 +4556,7 @@ function createTelegramUserbotTool(
 		label: "Telegram Userbot",
 		description: params.staffRoom
 			? roomToolHelp + (moderationTurn.getStore()?.groupOperation ? `\n${operationHelp}` : "")
-			: "Full control over the personal Telegram account: messages, history and global search, media and albums, forwards, polls, reactions, stickers, drafts and scheduled messages, inline buttons, stories, profile, privacy, groups, folders, contacts, business tools and more. Start with action=help; use action=help name=<action> for the exact parameters. Use action=download-file with chatId+messageId to save a chat attachment/document into .yuki/downloads. Destructive or paid actions need confirm=true only after the user explicitly agrees. Timed moderation uses mute-user, timed-ban-user (duration=30m, 2h or 7d) and unmute-user with confirm=true, numeric chatId and userId. Protected users (owner, trusted IDs, Yuki/self, Telegram admins) cannot be banned, kicked or deleted; warnings use action=warn and are cleared with action=clear-warn.",
+			: "Full control over the personal Telegram account: messages, history and global search, media and albums, forwards, polls, reactions, stickers, drafts and scheduled messages, inline buttons, stories, profile, privacy, groups, folders, contacts, business tools and more. Start with action=help; use action=help name=<action> for the exact parameters. Use action=download-file with chatId+messageId to save a chat attachment/document into .yuki/downloads. Destructive, paid or account/chat-changing actions (profile, invites, groups, topics, forwards, scheduling, stories, reactions settings, moderation) need confirm=true only after the user explicitly agrees. Timed moderation uses mute-user, timed-ban-user (duration=30m, 2h or 7d) and unmute-user with confirm=true, numeric chatId and userId. Protected users (owner, trusted IDs, Yuki/self, Telegram admins) cannot be banned, kicked or deleted; warnings use action=warn and are cleared with action=clear-warn.",
 		parameters: TELEGRAM_USERBOT_TOOL_PARAMETERS,
 		async execute(_toolCallId, raw, signal) {
 			const action = raw.action?.trim() ?? ""
@@ -4393,20 +4575,7 @@ function createTelegramUserbotTool(
 					topNested = asRecord(JSON.parse(raw.params))
 				} catch {}
 			}
-			const hoistedConfirmActions = new Set([
-				"ban-user",
-				"kick-user",
-				"delete-message",
-				"mute-user",
-				"timed-ban-user",
-				"unmute-user",
-				"unban-user",
-			])
-			if (
-				topNested?.confirm === true &&
-				raw.confirm === undefined &&
-				hoistedConfirmActions.has(actionKey)
-			) {
+			if (topNested?.confirm === true && raw.confirm === undefined) {
 				const copy = { ...topNested }
 				delete copy.confirm
 				raw = { ...raw, confirm: true, params: copy }
@@ -4600,7 +4769,6 @@ function createTelegramUserbotTool(
 			if (timedBan || actionKey === "mute-user" || actionKey === "unmute-user") {
 				if (raw.confirm !== true)
 					throw new Error("An explicit moderation instruction and confirm=true are required.")
-				const target = parseModerationTargetArgs(args)
 				const action = timedBan ? "ban" : actionKey === "mute-user" ? "mute" : "unmute"
 				const durationSec = action === "unmute" ? undefined : toolDuration(args)
 				const actorId =
@@ -4612,6 +4780,11 @@ function createTelegramUserbotTool(
 					accountId,
 					signal,
 					run: async (client) => {
+						const target = await resolveModerationToolTarget({
+							client,
+							args,
+							action: actionKey,
+						})
 						await assertUserNotProtected({
 							client,
 							cfg: params.cfg,
@@ -4733,14 +4906,18 @@ function createTelegramUserbotTool(
 			}
 
 			if (actionKey === "warn") {
-				const target = parseModerationTargetArgs(args)
 				const reason = typeof args.reason === "string" ? args.reason.trim() : undefined
-				return await withTelegramClient({
+				return await runWithClient({
 					cfg: params.cfg,
 					accountId,
 					signal,
-					run: async (client) =>
-						await executeWarnUser({
+					run: async (client) => {
+						const target = await resolveModerationToolTarget({
+							client,
+							args,
+							action: "warn",
+						})
+						return await executeWarnUser({
 							cfg: params.cfg,
 							accountId,
 							client,
@@ -4749,18 +4926,30 @@ function createTelegramUserbotTool(
 							actorId:
 								moderationTurn.getStore()?.senderId ?? params.context?.requesterSenderId ?? "staff",
 							...(reason ? { reason } : {}),
-						}),
+						})
+					},
 				})
 			}
 
 			if (actionKey === "clear-warn") {
-				const target = parseModerationTargetArgs(args)
-				return await clearWarnForTarget({
+				return await runWithClient({
 					cfg: params.cfg,
-					chatId: target.chatId,
-					userId: target.userId,
-					actorId:
-						moderationTurn.getStore()?.senderId ?? params.context?.requesterSenderId ?? "staff",
+					accountId,
+					signal,
+					run: async (client) => {
+						const target = await resolveModerationToolTarget({
+							client,
+							args,
+							action: "clear-warn",
+						})
+						return await clearWarnForTarget({
+							cfg: params.cfg,
+							chatId: target.chatId,
+							userId: target.userId,
+							actorId:
+								moderationTurn.getStore()?.senderId ?? params.context?.requesterSenderId ?? "staff",
+						})
+					},
 				})
 			}
 
@@ -4778,7 +4967,7 @@ function createTelegramUserbotTool(
 					const runtime = await getMcpRuntime(connectedAccount, client)
 					const catalog = await runtime.catalog
 					let target: Awaited<ReturnType<typeof assertMcpActionTargetsNotProtected>>
-					if (requiresModerationConfirmation(actionKey)) {
+					if (requiresModerationConfirmation(actionKey) || actionKey === "unban-user") {
 						target = await assertMcpActionTargetsNotProtected({
 							client,
 							accountId,
@@ -4817,7 +5006,8 @@ function createTelegramUserbotTool(
 						action,
 						// Pin a resolved handle to the IDs checked for protection above.
 						args:
-							actionKey === "ban-user" && target
+							target &&
+							(actionKey === "ban-user" || actionKey === "kick-user" || actionKey === "unban-user")
 								? { chatId: target.chatId, userId: target.targetUserId }
 								: args,
 						confirm: raw.confirm === true,
@@ -6023,31 +6213,29 @@ export const createGatewayAdapter = (
 					}
 					if (isGroup) {
 						const moderationCommand = getModerationCommandName(text)
-						if (moderationCommand) {
-							if (options.live === true && groupConfig.moderation !== false) {
-								throwIfAborted(combinedSignal)
-								actionStarted = true
-								await handleGroupModerationCommand({
-									client,
-									cfg: ctx.cfg,
-									accountId,
-									config,
-									chatId,
-									senderId,
-									message: latest,
-									text,
-									replyContext,
-									banReceipt: (receipt, user) =>
-										banTerms.remember(
-											{ chatId, threadId: resolveForumThreadId(latest) },
-											receipt,
-											user,
-										),
-									afterBan: async (user, fresh, deleted) => {
-										await onBan(user, fresh, deleted).catch(() => {})
-									},
-								})
-							}
+						if (moderationCommand && options.live === true && groupConfig.moderation !== false) {
+							throwIfAborted(combinedSignal)
+							actionStarted = true
+							await handleGroupModerationCommand({
+								client,
+								cfg: ctx.cfg,
+								accountId,
+								config,
+								chatId,
+								senderId,
+								message: latest,
+								text,
+								replyContext,
+								banReceipt: (receipt, user) =>
+									banTerms.remember(
+										{ chatId, threadId: resolveForumThreadId(latest) },
+										receipt,
+										user,
+									),
+								afterBan: async (user, fresh, deleted) => {
+									await onBan(user, fresh, deleted).catch(() => {})
+								},
+							})
 							return
 						}
 					}
@@ -10451,7 +10639,7 @@ const entry: ReturnType<typeof defineChannelPluginEntry> = defineChannelPluginEn
 							staffRoom: room.chat,
 						})
 				}
-				if (isFullAccessToolContext(ctx, cfg)) {
+				if (isFullAccessToolContext(ctx, cfg, account.config)) {
 					return createTelegramUserbotTool({
 						cfg,
 						accountId,
@@ -10487,6 +10675,7 @@ export {
 	createTelegramModerationTool,
 	createTelegramUserbotTool,
 	disconnectClient,
+	handleGroupModerationCommand,
 	isChatAllowed,
 	isFullAccessSession,
 	isFullAccessToolContext,

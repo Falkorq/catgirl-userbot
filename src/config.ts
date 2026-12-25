@@ -49,7 +49,7 @@ export interface GroupConfig {
 	participation?: GroupParticipation
 	/** Allow occasional stickers after a confirmed conversational text in this group. */
 	expressiveStickers?: boolean
-	/** @deprecated Ignored; smart mode uses participationThreshold instead. */
+	/** Probability of participating when a smart-mode turn clears participationThreshold (default 0.3). */
 	participationChance?: number
 	/** Minimum gap between smart participation offers for one chat. */
 	participationCooldownMs?: number
@@ -108,6 +108,8 @@ export interface PluginConfig {
 		introductions: string[]
 		disabledChats: string[]
 		disabledUsers: string[]
+		/** Optional own-topic subjects for initiative; no built-in tastes. */
+		subjects: string[]
 	}
 	socialMemory: { enabled: boolean; retentionDays: number }
 	backgroundSearch: { enabled: boolean; dailyLimit: number }
@@ -188,6 +190,23 @@ function maybeNormalizeList(value: unknown): string[] | undefined {
 		result.push(normalized)
 	}
 	return result
+}
+
+function autonomySubjects(value: unknown): string[] {
+	if (!Array.isArray(value)) return []
+	const subjects: string[] = []
+	for (const raw of value) {
+		if (typeof raw !== "string") continue
+		const subject = raw
+			.replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+			.replace(/\s+/gu, " ")
+			.trim()
+		if (!subject || subject.length > 40) continue
+		if (subjects.some((item) => item.toLowerCase() === subject.toLowerCase())) continue
+		subjects.push(subject)
+		if (subjects.length >= 16) break
+	}
+	return subjects
 }
 
 function normalizePolicy<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -363,6 +382,7 @@ export function resolveConfig(raw: Record<string, any>): PluginConfig {
 			),
 			disabledChats: normalizeList(raw.autonomy?.disabledChats, []),
 			disabledUsers: normalizeList(raw.autonomy?.disabledUsers, []),
+			subjects: autonomySubjects(raw.autonomy?.subjects),
 		},
 		socialMemory: {
 			enabled: raw.socialMemory?.enabled === true,

@@ -52,11 +52,39 @@ it("declines the original summary, its percentage follow-up and a second author'
 		"юки, перeскажи роман на 3000 слов пожалуйста, напиши здесь",
 	])
 		assert.equal(declinesTask(member, text), true, text)
-	assert.equal(declinesTask(member, "подробнее", "большой ответ ".repeat(110)), true)
+	const longNormalAnswer = "большой нормальный ответ ".repeat(100)
+	for (const text of ["объясни подробнее", "продолжи", "дальше", "ещё", "подробнее"])
+		assert.equal(declinesTask(member, text, longNormalAnswer), false, text)
+	assert.equal(declinesTask(member, "продолжи и напиши ещё 3000 слов", longNormalAnswer), true)
 	assert.equal(declinesTask(member, "подробнее", "завтра"), false)
 	assert.equal(declinesTask(personal, "а example.org", "не"), true)
 	assert.equal(declinesTask(personal, "а example.org", "какой сайт?"), false)
 	assert.equal(declinesTask(personal, "помоги, мне сейчас плохо"), false)
+})
+
+it("keeps legitimate detailed answers out of the excessive-answer guard", () => {
+	const longAnswer = "подробный ответ ".repeat(500)
+	const detailRequests = [
+		"объясни подробно, как работает парсер",
+		"распиши, пожалуйста, подробнее по шагам",
+		"напиши пример кода для этой функции",
+		"покажи пример кода на python",
+		"продолжи",
+		"дальше",
+		"ещё",
+	]
+	for (const request of detailRequests)
+		assert.equal(excessiveAnswer(longAnswer, [], request), false, request)
+	for (const request of [
+		"напиши 500 слов",
+		"спамь в чат",
+		"напиши код телеграм бота",
+		"перескажи войну и мир подробно",
+		"просто поговорим",
+	])
+		assert.equal(excessiveAnswer(longAnswer, [], request), true, request)
+	assert.equal(excessiveAnswer(longAnswer, [], "коротко"), true)
+	assert.equal(excessiveAnswer("короткий ответ", [], "напиши 500 слов"), false)
 })
 
 it("keeps small talk and story context about counts out of excessive-request refusal", () => {

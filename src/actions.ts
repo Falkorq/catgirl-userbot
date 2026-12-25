@@ -569,17 +569,29 @@ export async function pickRecentSticker(
 	return chosen
 }
 
-export const REACTION_FALLBACK_EMOJIS = ["👍", "❤", "🔥", "😂", "🥰", "🎉"] as const
+export const REACTION_FALLBACK_EMOJIS = ["👍", "🔥", "😂", "🎉"] as const
 
 export function normalizeReactionEmoji(value: string): string {
 	return value.replace(/\uFE0F/g, "").trim()
+}
+
+const heartEmoji = /[❤💜💛💚💙🧡🩷🩵💕💞💓💗💖💘💝]/u
+
+/** Explicit reactions obey the same persona boundary as automatic expressions. */
+export function assertReactionEmojisAllowed(emojis: readonly string[]): void {
+	const blocked = emojis
+		.map(normalizeReactionEmoji)
+		.filter((emoji) => emoji.length > 0 && (unsuitable.test(emoji) || heartEmoji.test(emoji)))
+	if (blocked.length > 0)
+		throw new Error(
+			`[telegram-userbot] Reaction ${blocked.join(" ")} is not allowed by the persona rules. Do not retry hearts or kisses.`,
+		)
 }
 
 /** Automatic substitutions must preserve sentiment, especially for sad or serious messages. */
 export function matchingReactionFallbacks(emojis: readonly string[]): string[] {
 	if (emojis.length !== 1) return []
 	const emoji = normalizeReactionEmoji(emojis[0])
-	if (["💜", "💛", "💚", "💙", "🧡", "🩷", "🩵"].includes(emoji)) return ["❤"]
 	if (["🤣", "😹"].includes(emoji)) return ["😂"]
 	return []
 }
@@ -638,7 +650,11 @@ export async function sendReactionWithFallback(params: {
 	send: (emojis: string[], addToExisting: boolean) => Promise<void>
 	fallbacks?: readonly string[]
 }): Promise<ReactionFallbackResult> {
-	const attempts = buildReactionAttempts(params.emojis, params.fallbacks)
+	const attempts = buildReactionAttempts(params.emojis, params.fallbacks).filter(
+		(attempt) =>
+			!attempt.fallback ||
+			attempt.emojis.every((emoji) => !unsuitable.test(normalizeReactionEmoji(emoji))),
+	)
 	const requestedEmojis = attempts[0]?.fallback ? [] : (attempts[0]?.emojis ?? [])
 	const tried: string[] = []
 	let lastError: unknown = new Error("REACTION_EMPTY")
@@ -671,6 +687,7 @@ export async function sendReaction(
 	addToExisting = false,
 ): Promise<void> {
 	const emojis = Array.isArray(emoji) ? emoji : emoji ? [emoji] : []
+	assertReactionEmojisAllowed(emojis)
 	const reactionList: Api.TypeReaction[] = []
 
 	if (addToExisting && emojis.length > 0) {

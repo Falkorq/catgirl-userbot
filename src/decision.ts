@@ -14,6 +14,10 @@ export interface GroupDecisionInput {
 	now: Date
 	threshold: number
 	cooldownMs: number
+	/** Probability of taking a qualifying smart-mode opening (0..1, default 1). */
+	participationChance?: number
+	/** Injectable RNG in [0, 1) for the participationChance roll. */
+	random?: () => number
 }
 
 export interface GroupDecision {
@@ -36,6 +40,8 @@ export interface GroupTurnGateInput {
 	now: Date
 	threshold: number
 	cooldownMs: number
+	participationChance?: number
+	random?: () => number
 }
 
 export interface GroupTurnGate {
@@ -59,7 +65,8 @@ function cooldownPenalty(chat: YukiChatState, now: Date, cooldownMs: number): nu
 	const lastVisible = chat.lastParticipationAt ?? chat.lastReplyAt
 	if (!lastVisible) return 0
 	const elapsed = now.getTime() - Date.parse(lastVisible)
-	return elapsed >= 0 && elapsed < cooldownMs ? 0.28 : 0
+	if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= cooldownMs) return 0
+	return 0.3
 }
 
 export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
@@ -83,8 +90,8 @@ export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
 
 	const rawScore =
 		0.15 +
-		0.24 * (topicMatch ? 1 : 0) +
-		0.2 * (question ? 1 : 0) +
+		0.27 * (topicMatch ? 1 : 0) +
+		0.27 * (question ? 1 : 0) +
 		0.1 * (input.isReply ? 1 : 0) +
 		0.15 * ((global.sociability + (chat.energy ?? global.activity)) / 200) +
 		0.1 * (chat.interest / 100) +
@@ -103,7 +110,22 @@ export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
 	if (chat.patience < 30) reasons.push("low-patience")
 	if (cooldown > 0) reasons.push("cooldown")
 
-	return { dispatch: score >= input.threshold, score, reasons }
+	if (score < input.threshold) return { dispatch: false, score, reasons }
+	// Topic OR question alone now reaches the threshold. participationChance
+	// is the probability of speaking when a turn qualifies; default stays 1.
+	const chance =
+		input.participationChance === undefined
+			? 1
+			: Number.isFinite(input.participationChance)
+				? clamp01(input.participationChance)
+				: 0
+	if (chance < 1) {
+		reasons.push("chance")
+		const roll = (input.random ?? Math.random)()
+		if (!(Number.isFinite(roll) && roll >= 0 && roll < chance))
+			return { dispatch: false, score, reasons }
+	}
+	return { dispatch: true, score, reasons }
 }
 
 export function resolveGroupTurnGate(input: GroupTurnGateInput): GroupTurnGate {
@@ -125,6 +147,8 @@ export function resolveGroupTurnGate(input: GroupTurnGateInput): GroupTurnGate {
 		now: input.now,
 		threshold: input.threshold,
 		cooldownMs: input.cooldownMs,
+		participationChance: input.participationChance,
+		random: input.random,
 	})
 	return decision.dispatch
 		? { dispatch: true, reason: "smart", decision }

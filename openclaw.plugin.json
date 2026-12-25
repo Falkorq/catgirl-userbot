@@ -160,6 +160,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "subjects": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "maxLength": 40
+            }
           }
         }
       },
@@ -398,6 +406,14 @@
                 "type": "array",
                 "items": {
                   "type": "string"
+                }
+              },
+              "subjects": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "maxLength": 40
                 }
               }
             }

@@ -4,6 +4,7 @@ import bigInt from "big-integer"
 import { Api } from "telegram"
 
 import {
+	assertReactionEmojisAllowed,
 	buildReactionAttempts,
 	formatStickerEmojiHint,
 	type InstalledSticker,
@@ -13,7 +14,9 @@ import {
 	normalizeReactionEmoji,
 	REACTION_FALLBACK_EMOJIS,
 	selectInstalledSticker,
+	sendReaction,
 	sendReactionWithFallback,
+	unsuitable,
 } from "../actions.js"
 import {
 	isFullAccessToolContext,
@@ -293,9 +296,53 @@ describe("reaction fallback", () => {
 	it("does not turn grief or disapproval into a positive reaction", () => {
 		for (const emoji of ["😭", "💔", "😡", "👎", "🕊️", "🤔"])
 			assert.deepEqual(matchingReactionFallbacks([emoji]), [])
-		assert.deepEqual(matchingReactionFallbacks(["💜"]), ["❤"])
+		for (const emoji of ["❤", "💜", "💛", "💚", "💙", "🧡", "🩷", "🩵"])
+			assert.deepEqual(matchingReactionFallbacks([emoji]), [], emoji)
 		assert.deepEqual(matchingReactionFallbacks(["😹"]), ["😂"])
 		assert.deepEqual(matchingReactionFallbacks(["😹", "😭"]), [])
+	})
+	it("enforces persona boundaries on explicit reactions and fallbacks", async () => {
+		for (const emoji of [
+			"❤",
+			"❤️",
+			"💋",
+			"😘",
+			"🥰",
+			"😻",
+			"💕",
+			"💜",
+			"💛",
+			"💚",
+			"💙",
+			"🧡",
+			"🩷",
+			"🩵",
+		])
+			assert.throws(() => assertReactionEmojisAllowed([emoji]), /not allowed/u, emoji)
+		for (const emoji of ["🔥", "👍", "😂", "😹", "😼"])
+			assert.doesNotThrow(() => assertReactionEmojisAllowed([emoji]), emoji)
+		assert.equal(unsuitable.test("❤"), true)
+		let calls = 0
+		const client = {
+			invoke: async () => {
+				calls += 1
+			},
+		}
+		await assert.rejects(sendReaction(client as never, {} as never, 1, "❤"), /not allowed/u)
+		assert.equal(calls, 0)
+		await sendReaction(client as never, {} as never, 1, "🔥")
+		assert.equal(calls, 1)
+		const sent: string[][] = []
+		const result = await sendReactionWithFallback({
+			emojis: ["🔥"],
+			fallbacks: ["❤", "👍"],
+			send: async (emojis) => {
+				sent.push(emojis)
+				if (emojis[0] !== "👍") throw new Error("REACTION_INVALID")
+			},
+		})
+		assert.equal(result.ok, true)
+		assert.deepEqual(sent, [["🔥"], ["👍"]])
 	})
 	it("normalizes variation selectors and builds requested + fallback attempts", () => {
 		assert.equal(normalizeReactionEmoji("❤️"), "❤")

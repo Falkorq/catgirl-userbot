@@ -59,18 +59,24 @@ export function offerPrompt(kind: "lookup" | "explain"): string {
 export function createReplyOffers() {
 	type Pending = { kind: ReplyOffer; sender: string; receipt: string; at: number }
 	const pending = new Map<string, Pending>()
-	const ttl = 4 * 60_000
+	const ttl = 75_000
 	const offerKey = (topic: string, sender: string) => `${topic}\0${sender}`
 	const prune = (now: number) => {
 		for (const [key, offer] of pending)
 			if (now < offer.at || now - offer.at >= ttl) pending.delete(key)
 	}
+	const clearTopic = (topic: string) => {
+		const prefix = `${topic}\0`
+		for (const key of pending.keys()) {
+			if (key.startsWith(prefix)) pending.delete(key)
+		}
+	}
 	return {
 		delivered(topic: string, sender: string, receipt: string, kind: ReplyOffer, now: number) {
 			if (!/^[1-9]\d*$/u.test(receipt)) return
 			prune(now)
+			clearTopic(topic)
 			const key = offerKey(topic, sender)
-			pending.delete(key)
 			pending.set(key, { kind, sender, receipt, at: now })
 			if (pending.size > 128) pending.delete(pending.keys().next().value!)
 		},
@@ -78,22 +84,20 @@ export function createReplyOffers() {
 			prune(now)
 			const key = offerKey(topic, sender)
 			const offer = pending.get(key)
-			pending.delete(key)
-			if (
-				!offer ||
-				offer.sender !== sender ||
-				(replyTo !== undefined && String(replyTo) !== offer.receipt)
-			)
-				return
+			// Any new input in the topic supersedes offers to anyone in it.
+			clearTopic(topic)
+			if (!offer || offer.sender !== sender) return
+			const replyMatches = replyTo !== undefined && String(replyTo) === offer.receipt
+			// In groups an acceptance must point at Yuki's offer receipt.
+			if (topic.startsWith("-")) {
+				if (!replyMatches) return
+			} else if (replyTo !== undefined && !replyMatches) return
 			if (offer.kind === "reviewTarget")
 				return publicHandle.test(text.trim()) ? offer.kind : undefined
 			return acceptance.test(text.trim()) ? offer.kind : undefined
 		},
 		clear(topic: string) {
-			const prefix = `${topic}\0`
-			for (const key of pending.keys()) {
-				if (key.startsWith(prefix)) pending.delete(key)
-			}
+			clearTopic(topic)
 		},
 	}
 }

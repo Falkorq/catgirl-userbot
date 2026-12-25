@@ -708,8 +708,8 @@ async function start(
 					"расскажи о себе": "в группах\nлюблю второстепенных героев",
 					твои: "лишний ответ",
 					".rb\nой\nюки": "Мя.",
-					"как дела твои": "Нормально.\nА ты чо не спишь",
-					"так я проснулся в 23": "Аа\nЧто делал всё это время",
+					"как дела твои": "Нормально.\nА ты чо не спишь?",
+					"так я проснулся в 23": "Аа\nЧто делал всё это время?",
 					"в какое время": "с тех пор как проснулся",
 					"тебя дорабатываю": "Угу.",
 					"а какие у тебя любимые стикеры": "где кошка хитро щурится",
@@ -755,6 +755,9 @@ async function start(
 			if (ctxPayload.RawBody === "Юки, ты тут про старый том?") {
 				await plain("word ".repeat(1200))
 				await plain("extra text")
+			}
+			if (ctxPayload.RawBody === "Юки, объясни подробнее про парсер") {
+				await plain("подробность ".repeat(400))
 			}
 			if (ctxPayload.RawBody === "Юки, помоги выбрать") {
 				await beforeAnswer?.()
@@ -876,6 +879,7 @@ async function start(
 						deleteAdminBotByReply,
 						cleanSpamAfterBan,
 						participation: always ? "always" : "smart",
+						participationChance: 1,
 						participationThreshold: threshold,
 						allowFrom: ["*"],
 						moderation,
@@ -2235,18 +2239,18 @@ it("does not inherit offers through forwards, unrelated replies, cancellation or
 	assert.equal(sent.length, 4)
 })
 
-it("routes a same-speaker group acceptance through the cooldown only once", async (t) => {
+it("routes a group acceptance through the offer receipt and clears it on another speaker", async (t) => {
 	const { inbound, sent, turns } = await start(t)
 	await inbound(20, "Юки, когда патч")
-	await inbound(20, "ок")
+	await inbound(20, "ок", { replyTo: { replyToMsgId: 1001 } })
 	assert.equal(sent.at(-1), "что именно мне проверить?")
 	assert.equal(turns.at(-1)?.WasMentioned, false)
 	await inbound(20, "Юки, когда патч")
-	await inbound(21, "ок")
+	await inbound(21, "ок", { replyTo: { replyToMsgId: 1003 } })
+	await inbound(20, "ок", { replyTo: { replyToMsgId: 1003 } })
+	assert.equal(sent.length, 3)
 	await inbound(20, "ок")
-	assert.equal(sent.length, 4)
-	await inbound(20, "ок")
-	assert.equal(sent.length, 4)
+	assert.equal(sent.length, 3)
 })
 
 it("does not promote references, forwarded names, quotes or URLs to direct group questions", async (t) => {
@@ -2277,7 +2281,7 @@ it("does not promote references, forwarded names, quotes or URLs to direct group
 })
 
 it("omits the smart reply bonus for a known third-party addressee", async (t) => {
-	const { inbound, turns } = await start(t, ["7"], true, false, 0, undefined, false, false, 0.5)
+	const { inbound, turns } = await start(t, ["7"], true, false, 0, undefined, false, false, 0.6)
 	await inbound(20, "где?", { replyTo: { replyToMsgId: 80 } })
 	assert.equal(turns.length, 0)
 	await inbound(20, "где?", { replyTo: { replyToMsgId: 89 } })
@@ -2531,8 +2535,8 @@ it("understands a DM clarification, keeps the question open and quotes selective
 	await inbound(7, "ответь строго одним словом")
 	assert.deepEqual(sent, [
 		"м?",
-		"нормально\nа ты чо не спишь",
-		"аа\nчто делал всё это время",
+		"нормально\nа ты чо не спишь?",
+		"аа\nчто делал всё это время?",
 		"с тех пор как проснулся",
 		"угу",
 		"Привет.",
@@ -3290,6 +3294,16 @@ it("intercepts an unexpectedly long generated reply before its first bubble and 
 	assert.equal(f.turns.length, 1)
 	assert.deepEqual(f.sent, ["не"])
 	assert.equal(f.expressions.length, 1)
+})
+
+it("delivers a long answer to an explicit detailed request", async (t) => {
+	const f = await startTaskRoom(t, { declineBulkTasks: true })
+	await f.inbound(17, "Юки, объясни подробнее про парсер")
+	assert.equal(f.turns.length, 1)
+	assert.ok(f.sent.length > 0)
+	assert.notEqual(f.sent[0], "не")
+	assert.match(f.sent.join(" "), /подробность/u)
+	assert.deepEqual(f.expressions, [])
 })
 
 it("never delivers a web page or a false receipt when a video download returned HTML", async (t) => {

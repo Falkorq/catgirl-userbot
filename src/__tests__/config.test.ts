@@ -131,6 +131,17 @@ describe("config", () => {
 		assert.equal(group.participationCooldownMs, 120_000)
 	})
 
+	it("parses optional autonomy subjects without inventing defaults", () => {
+		assert.deepEqual(resolveConfig({ ...baseRaw }).autonomy.subjects, [])
+		const config = resolveConfig({
+			...baseRaw,
+			autonomy: {
+				subjects: ["  игры ", "игры", "книги", "", 42, "x".repeat(41), "музыка"],
+			},
+		})
+		assert.deepEqual(config.autonomy.subjects, ["игры", "книги", "музыка"])
+	})
+
 	it("parses participation threshold", () => {
 		const config = resolveConfig({
 			...baseRaw,

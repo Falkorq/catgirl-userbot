@@ -10,6 +10,7 @@ type SetDefinition = {
 	setId?: string
 	rows: { id: string; emoji: string }[]
 	keywords?: { documentId: string; keyword: string[] }[]
+	installed?: boolean
 }
 
 function fakeSetClient(t: TestContext, sets: Record<string, SetDefinition>) {
@@ -19,6 +20,19 @@ function fakeSetClient(t: TestContext, sets: Record<string, SetDefinition>) {
 	const client = {
 		connected: true,
 		invoke: async (req: unknown) => {
+			if (req instanceof Api.messages.GetAllStickers) {
+				return {
+					sets: Object.entries(sets)
+						.filter(([, def]) => def.installed !== false)
+						.map(([shortName, def]) => ({
+							id: bigInt(def.setId ?? "987654321"),
+							accessHash: bigInt.one,
+							title: def.title ?? shortName,
+							shortName,
+							count: def.rows.length,
+						})),
+				}
+			}
 			assert.ok(req instanceof Api.messages.GetStickerSet)
 			assert.ok(req.stickerset instanceof Api.InputStickerSetShortName)
 			const pack = req.stickerset.shortName
@@ -167,6 +181,42 @@ it("still refuses unreviewed stickers from the reviewed memes pack", async (t) =
 		await selectStickerRequest(client, account, { setName: "Tjanka3_by_fStikBot", emoji: "🙈" }),
 		undefined,
 	)
+})
+
+it("restricts explicit public sets to installed or reviewed packs unless explicitly allowed", async (t) => {
+	const { client, account, calls } = fakeSetClient(t, {
+		public_pack: {
+			title: "Public pack",
+			rows: [{ id: "501", emoji: "🙂" }],
+			installed: false,
+		},
+		installed_pack: {
+			title: "Installed pack",
+			rows: [{ id: "502", emoji: "🙂" }],
+			installed: true,
+		},
+	})
+	assert.equal(
+		await selectStickerRequest(client, account, { setName: "public_pack", emoji: "🙂" }),
+		undefined,
+	)
+	assert.deepEqual(calls, [])
+	const installed = await selectStickerRequest(
+		client,
+		account,
+		{ setName: "installed_pack", emoji: "🙂" },
+		() => 0,
+	)
+	assert.equal(String(installed?.sticker.document.id), "502")
+	assert.deepEqual(calls, ["installed_pack"])
+	const ownerAsked = await selectStickerRequest(
+		client,
+		account,
+		{ setName: "public_pack", emoji: "🙂", allowUnreviewedSet: true },
+		() => 0,
+	)
+	assert.equal(String(ownerAsked?.sticker.document.id), "501")
+	assert.deepEqual(calls, ["installed_pack", "public_pack"])
 })
 
 it("keeps recent constraints for a keyword-less mood on a reviewed set", async (t) => {

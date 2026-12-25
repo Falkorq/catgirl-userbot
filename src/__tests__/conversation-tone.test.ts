@@ -14,7 +14,7 @@ it("carries a short, speaker-local pause across a sensitive exchange without sto
 	const f = createToneContext(() => t)
 	const topic = "chat/2"
 	f.observe(topic, "7", 10, "у меня сильный страх опозориться")
-	t += 260000
+	t += 60_000
 	f.observe(topic, "7", 11, "я отсюда не выйду")
 	assert.ok(f.active(topic, "7", 11))
 	assert.ok(!f.active(topic, "8", 11))
@@ -23,7 +23,7 @@ it("carries a short, speaker-local pause across a sensitive exchange without sto
 	assert.ok(!f.active(topic, "7", 9))
 	assert.doesNotMatch(toneGuidance("это приватная деталь", true)!, /приватная|опозориться/u)
 	assert.equal(stickerIntent("пришли стикер"), "requested")
-	t += 220000
+	t += 130_000
 	assert.ok(!f.active(topic, "7", 12))
 	f.observe(topic, "7", 13, "я в истерике")
 	assert.ok(f.active(topic, "7", 13))
@@ -31,6 +31,61 @@ it("carries a short, speaker-local pause across a sensitive exchange without sto
 	assert.ok(!f.active(topic, "7", 14))
 	f.observe(topic, "7", 15, "страшно красивый постер")
 	assert.ok(!f.active(topic, "7", 15))
+})
+
+it("clears the pause on laughter, a topic shift and after three minutes", () => {
+	let t = 1000
+	const f = createToneContext(() => t)
+	const topic = "chat/2"
+	let id = 20
+	const observe = (text: string) => {
+		const current = id++
+		f.observe(topic, "7", current, text)
+		return f.active(topic, "7", current)
+	}
+	assert.equal(observe("мне плохо"), true)
+	assert.equal(observe("ахах"), false)
+	assert.equal(observe("я плачу"), true)
+	assert.equal(observe("сменим тему, давай про игры"), false)
+	assert.equal(observe("мне плохо"), true)
+	assert.equal(observe("кстати, что там с релизом?"), false)
+	assert.equal(observe("мне плохо"), true)
+	t += 179_000
+	assert.equal(f.active(topic, "7", id), true)
+	t += 1000
+	assert.equal(f.active(topic, "7", id), false)
+})
+
+it("does not enter support mode for hyperbole or ordinary complaints", () => {
+	const f = createToneContext(() => 1000)
+	let id = 1
+	for (const text of [
+		"я переживаю за матч",
+		"я переживаю, успею ли",
+		"я не выдержу эту жару",
+		"я не выдержу этот матч",
+		"мне обидно",
+		"мне больно",
+	]) {
+		assert.equal(seriousPair(text, ""), false, text)
+		f.observe("chat/1", "7", id, text)
+		assert.equal(f.active("chat/1", "7", id), false, text)
+		id += 1
+	}
+	for (const text of [
+		"мне плохо",
+		"я плачу",
+		"не хочу жить",
+		"у меня паническая атака",
+		"я в панике",
+		"я не выдержу",
+		"я очень переживаю",
+	]) {
+		assert.equal(seriousPair(text, ""), true, text)
+		f.observe("chat/2", "8", id, text)
+		assert.equal(f.active("chat/2", "8", id), true, text)
+		id += 1
+	}
 })
 
 it("keeps dark dilemmas and supportive replies out of decorative stickers, leaving banter alone", () => {
@@ -51,13 +106,28 @@ it("does not treat a word containing a death-verb stem as a trolley problem", ()
 	assert.equal(toneGuidance("кто задавал этот вопрос", false), undefined)
 	for (const text of [
 		"кого переехать",
-		"кто умрёт",
-		"кто умрет",
+		"кто умрёт: я или он",
+		"кто умрет, ты или я",
 		"кем ты пожертвуешь",
+		"кем пожертвуешь",
 		"дилемма вагонетки",
+		"кого ты переедешь, меня или его",
 	])
 		assert.equal(seriousPair(text, ""), true, text)
-	assert.match(toneGuidance("кто умрёт", false) ?? "", /дилемм/u)
+	assert.match(toneGuidance("кто умрёт: я или он", false) ?? "", /дилемм/u)
+	for (const text of [
+		"кто умрёт",
+		"кто умрет",
+		"кто выжил в конце фильма?",
+		"кто кого убьет в новом сезоне?",
+		"кто умрёт в следующей серии?",
+		"кто из персонажей выжил?",
+		"кто бы выжил в игре престолов?",
+		"кого переедет машина",
+	]) {
+		assert.equal(seriousPair(text, ""), false, text)
+		assert.equal(toneGuidance(text, false), undefined, text)
+	}
 })
 
 it("does not keep a grief pause for laughter idioms, while real distress still counts", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { isClarification, isQuestion } from "../questions.js"
+import { asksQuestion, isClarification, isQuestion } from "../questions.js"
 
 describe("chat questions", () => {
 	it("recognizes compact, unpunctuated questions and ordinary punctuation", () => {
@@ -102,6 +102,49 @@ describe("chat questions", () => {
 			"где ссылка https://example.org/?",
 		])
 			assert.equal(isQuestion(text), false, text)
+	})
+
+	it("treats subordinate clauses, statements and bare fragments as non-questions", () => {
+		for (const text of [
+			"Как я устал сегодня",
+			"Когда я был маленьким…",
+			"Когда я был маленьким я любил мультики",
+			"Когда ты придёшь домой позвони",
+			"Как только выйдет игра, сразу куплю",
+			"Сколько можно ждать",
+			"Почему это так работает",
+			"что за фигня",
+			"чё за дела",
+			"ты кто",
+		])
+			assert.equal(isQuestion(text), false, text)
+	})
+
+	it("recognizes unpunctuated knowledge, status, bot and English questions", () => {
+		for (const text of [
+			"Кто-нибудь знает когда релиз",
+			"Кто-то знает как это починить",
+			"Тебе нравится аниме",
+			"У тебя всё хорошо",
+			"Ты бот",
+			"Что ты умеешь",
+			"what's up",
+			"whats up",
+			"can you help me",
+		])
+			assert.equal(isQuestion(text), true, text)
+	})
+
+	it("only treats a trailing question mark in Yuki's own delivered reply as a question", () => {
+		for (const text of [
+			"Когда я говорила про X, я имела в виду Y",
+			"что ты делала всё это время",
+			"смотри https://example.org/?x=1",
+			"«а ты?»",
+		])
+			assert.equal(asksQuestion(text), false, text)
+		for (const text of ["а ты?", "ты тут？", "Это точно?"])
+			assert.equal(asksQuestion(text), true, text)
 	})
 
 	it("recognizes the particle ли in short questions without treating it as part of a word", () => {

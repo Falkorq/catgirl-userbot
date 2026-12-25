@@ -40,12 +40,12 @@ describe("group decision", () => {
 		const result = computeGroupDecision({ ...base, text: "что там по silver palace?" })
 		assert.equal(result.dispatch, true)
 		assert.ok(result.score >= 0.55)
-		assert.equal(Number(result.score.toFixed(2)), 0.73)
+		assert.equal(Number(result.score.toFixed(2)), 0.83)
 	})
 
 	it("matches whole topic words and phrases only, regardless of case or punctuation", () => {
 		const chat = { ...base.chat, topicKeywords: ["кот", "silver palace"] }
-		for (const text of ["где скотч?", "где quicksilver palace?", "где silver palaces?"]) {
+		for (const text of ["про скотч", "про quicksilver palace", "про silver palaces"]) {
 			const result = computeGroupDecision({ ...base, chat, text })
 			assert.equal(result.reasons.includes("topic"), false, text)
 			assert.equal(result.dispatch, false, text)
@@ -60,7 +60,7 @@ describe("group decision", () => {
 	it("does not score a stale topic before the next decay pass", () => {
 		const result = computeGroupDecision({
 			...base,
-			text: "что там по silver palace?",
+			text: "про silver palace",
 			now: new Date("2026-12-14T14:00:00Z"),
 		})
 		assert.equal(result.reasons.includes("topic"), false)
@@ -125,7 +125,7 @@ describe("group decision", () => {
 	})
 
 	it("uses energy from this chat for ordinary participation", () => {
-		const input = { ...base, text: "silver", isReply: true, threshold: 0.62 }
+		const input = { ...base, text: "silver", isReply: true, threshold: 0.65 }
 		assert.equal(
 			computeGroupDecision({ ...input, chat: { ...base.chat, energy: 60 } }).dispatch,
 			true,
@@ -133,6 +133,21 @@ describe("group decision", () => {
 		assert.equal(
 			computeGroupDecision({ ...input, chat: { ...base.chat, energy: 20 } }).dispatch,
 			false,
+		)
+	})
+
+	it("lets ignored silence offset drained energy and interest on a relevant topic", () => {
+		const low = { ...base.chat, energy: 20, interest: 35 }
+		assert.equal(computeGroupDecision({ ...base, text: "silver", chat: low }).dispatch, false)
+		assert.equal(
+			computeGroupDecision({ ...base, text: "silver", chat: { ...low, ignoredStreak: 3 } })
+				.dispatch,
+			true,
+		)
+		assert.equal(
+			computeGroupDecision({ ...base, text: "кто там?", chat: { ...low, ignoredStreak: 3 } })
+				.dispatch,
+			true,
 		)
 	})
 
@@ -212,10 +227,45 @@ describe("group decision", () => {
 	})
 
 	it("dispatches a reply that would otherwise miss the threshold", () => {
-		const plain = computeGroupDecision({ ...base, text: "silver" })
+		const plain = computeGroupDecision({ ...base, text: "silver", threshold: 0.6 })
 		assert.equal(plain.dispatch, false)
-		const reply = computeGroupDecision({ ...base, text: "silver", isReply: true })
+		const reply = computeGroupDecision({ ...base, text: "silver", isReply: true, threshold: 0.6 })
 		assert.equal(reply.dispatch, true)
+	})
+
+	it("honors participationChance after the score qualifies, with injectable RNG", () => {
+		const text = "что там по silver palace?"
+		assert.equal(
+			computeGroupDecision({ ...base, text, participationChance: 0.5, random: () => 0.49 })
+				.dispatch,
+			true,
+		)
+		assert.equal(
+			computeGroupDecision({ ...base, text, participationChance: 0.5, random: () => 0.5 }).dispatch,
+			false,
+		)
+		assert.equal(
+			computeGroupDecision({ ...base, text, participationChance: 0, random: () => 0 }).dispatch,
+			false,
+		)
+		assert.equal(
+			computeGroupDecision({ ...base, text, participationChance: 1, random: () => 0.99 }).dispatch,
+			true,
+		)
+		let rolled = false
+		assert.equal(
+			computeGroupDecision({
+				...base,
+				text: "ауч",
+				participationChance: 1,
+				random: () => {
+					rolled = true
+					return 0
+				},
+			}).dispatch,
+			false,
+		)
+		assert.equal(rolled, false)
 	})
 })
 
@@ -309,5 +359,19 @@ describe("group turn gate", () => {
 		const gate = resolveGroupTurnGate({ ...gateBase, text: "silver", isReply: true })
 		assert.equal(gate.dispatch, true)
 		assert.equal(gate.reason, "smart")
+	})
+
+	it("passes participationChance and the RNG through the smart gate", () => {
+		const text = "что там по silver palace?"
+		assert.equal(
+			resolveGroupTurnGate({ ...gateBase, text, participationChance: 0.5, random: () => 0.9 })
+				.dispatch,
+			false,
+		)
+		assert.equal(
+			resolveGroupTurnGate({ ...gateBase, text, participationChance: 0.5, random: () => 0.1 })
+				.dispatch,
+			true,
+		)
 	})
 })

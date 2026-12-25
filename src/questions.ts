@@ -52,6 +52,14 @@ const exclamation =
 	/^(?:как (?:же|будто|бы|раз|всегда|обычно|классно|здорово|хорошо|красиво|мило|жаль|мне нравится|я люблю)|что (?:ж|же делать|за прелесть|за милота|за бред)|кто (?:бы мог подумать|знает|ж его знает)|куда уж|какая (?:же|прелесть|милота|красота)|какой (?:же|милый|красивый|кошмар))(?= |$)/u
 const liParticle = /(?<!\p{L})ли(?!\p{L})/u
 const liIdiom = /(?<!\p{L})(?:вряд|едва|чуть|то)\s+ли(?!\p{L})/u
+const statementLike =
+	/^(?:как\s+(?:я|он|она|мы|вы|они)(?!\p{L})|когда\s+(?:я|ты|он|она|мы|вы|они)(?!\p{L})|как\s+(?:только|будто)(?!\p{L})|сколько\s+можно(?!\p{L})|(?:почему|зачем)\s+это(?!\p{L})|(?:что|чо|че|чё|шо)\s+за\s+(?:фигн\p{L}*|дел[ао]|хрень|ерунд\p{L}*|бред\p{L}*|милот\p{L}*|прелест\p{L}*|ужас\p{L}*|кошмар\p{L}*)(?:\s|$)|(?:ты|вы)\s+кто$)/iu
+const explicitQuestion =
+	/^(?:(?:ты|вы)\s+(?:бот|ии|иишка|нейросеть|нейронка|человек|робот)(?!\p{L})|(?:тебе|вам)\s+(?:нравится|нравятся|понравилось|понравилась|понравились|интересно|интересны)(?!\p{L})|у\s+(?:тебя|вас)\s+(?:вс[её]|все)\s+(?:хорошо|нормально|в порядке|ок|норм)(?!\p{L})|(?:кто(?:-нибудь|-то|-либо))\s+(?:знает|слышал|видел|помнит|понимает|может|умеет|подскажет|посоветует|ответит)(?!\p{L})|(?:what'?s|whats|what\s+is)\s+up\b|(?:can|could|would|will)\s+you\s+(?:help|show|tell|explain|give|check|find|send|look)\b)/iu
+const englishQuestion = /^(?:what|how|why|where|when|who)(?: |$)/u
+const verbLike =
+	/^(?:[а-яё]{2,}(?:ть|ти|чь|ться|тся|л[аи]?|ла|ло|ли|ел|ала|али|ил|ила|или|ела|ели|ает|яет|ует|ирует|еет|ешь|ёшь|ишь|ете|ите|ет|ёт|ит|ем|им|ут|ют|ат|ят|ся|сь|ю|у))$/u
+const secondPerson = /(?:^|\s)(?:ты|вы|тебе|тебя|тобой|вас|вам|вами)(?=\s|$)/u
 const recommendationRequest =
 	/(?:^|[,!\n.]\s*|^\s*(?:ребят[а]?|народ|друзья|привет|юки)\s+)(?:(?:вы|ты|мне|кто[- ]нибудь|пожалуйста)\s+){0,2}(?:(?:(?:можете|можешь|можно|не могли бы)\s+(?:(?:вы|мне|кто[- ]нибудь|плиз|пожалуйста)\s+){0,2}(?:порекомендовать|посоветовать|подсказать|объяснить|помочь|подобрать)|(?:посоветуйте|порекомендуйте|порекомендуете|подскажете|подскажите|подскажет)|(?<!\p{L})(?:кто[- ]нибудь|кто)\s+может\s+(?:(?:вы|мне|плиз|пожалуйста)\s+){0,2}(?:порекомендовать|посоветовать|подсказать|объяснить|помочь|подобрать|порекомендует|посоветует|подскажет|объяснит|поможет|подбер[её]т)(?!\p{L})|(?<!\p{L})может\s+(?:(?:вы|мне|плиз|пожалуйста)\s+){0,2}(?:кто[- ]нибудь|кто)\s+(?:порекомендовать|посоветовать|подсказать|объяснить|помочь|подобрать|порекомендует|посоветует|подскажет|объяснит|поможет|подбер[её]т)(?!\p{L})))(?=\s|[,!?.]|$)/iu
 
@@ -72,7 +80,12 @@ export function isQuestion(text: string): boolean {
 	// Acknowledging a ping ("м?") doesn't ask the caller for information.
 	if (/^(?:м+|мя+у+|мя+|мур+|угу|а)[?？! .]*$/u.test(line)) return false
 	if (/[?？][?!！？.]*$/u.test(line)) return true
-	if (line.length > 150 || /[!！.。…]$/u.test(line) || /[«»"“”„‘’'\x60]/u.test(line)) return false
+	if (
+		line.length > 150 ||
+		/[!！.。…]$/u.test(line) ||
+		/["«»“”„‘’\x60]|(?:^|\s)'|'(?=\s|$)/u.test(line)
+	)
+		return false
 	const core = conversationalCore(line)
 	if (
 		/^(?:(?:это|ты|он[ао]?)\s+)?(?:ии|иишка|бот|нейросеть|человек)\s+или\s+(?:нет|бот|ии|человек)$/iu.test(
@@ -94,11 +107,40 @@ export function isQuestion(text: string): boolean {
 	)
 		return true
 	if (!core || core.split(" ").length > 14 || exclamation.test(core)) return false
+	if (statementLike.test(core)) return false
+	if (explicitQuestion.test(core)) return true
 	if (clarification.test(core) || /^(?:а|и) (?:ты|вы|у тебя|у вас)$/u.test(line)) return true
 	if (liParticle.test(core) && !liIdiom.test(core)) return true
 	const clause = core.replace(
 		/^(?:ты|вы|у тебя|у вас|тебе|вам|это|в|во|на|за|с|из|про|от|к|по) /u,
 		"",
 	)
-	return questionWord.test(clause)
+	if (!questionWord.test(clause)) return false
+	const tokens = clause.split(" ")
+	const rest = tokens.slice(1)
+	if (rest.length === 0) return true
+	if (core.split(" ").length <= 2 || englishQuestion.test(clause)) return true
+	const first = tokens[0]
+	if (
+		rest[0] === "за" &&
+		(first === "что" || first === "чо" || first === "че" || first === "чё" || first === "шо") &&
+		rest.length >= 2
+	)
+		return true
+	if (
+		(first === "что" || first === "чо" || first === "че" || first === "чё" || first === "шо") &&
+		/^(?:там|тут|с|со|по|про|у|на|в|за|о|об|из|от|к|для|без|при|над|под)$/u.test(rest[0] ?? "") &&
+		rest.length >= 2
+	)
+		return true
+	if (secondPerson.test(core)) return true
+	const next = rest[0] ?? ""
+	return verbLike.test(next) || /(?:ешь|ёшь|ишь|ете|ите)$/u.test(next)
+}
+
+/** Yuki's own delivered reply counts as a question only with a trailing question mark. */
+export function asksQuestion(text: string): boolean {
+	const line = lastThought(text)
+	if (!line || /^(?:м+|мя+у+|мя+|мур+|угу|а)[?？! .]*$/u.test(line)) return false
+	return /[?？][?!！？.)\s]*$/u.test(line)
 }

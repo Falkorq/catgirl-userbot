@@ -54,7 +54,7 @@ function large(s: string) {
 	)
 }
 
-export function classifyTask(text: string, priorLong = false) {
+export function classifyTask(text: string) {
 	const s = normalizeMentionText(text.normalize("NFKC"))
 		.replace(/^\s*>.*$/gmu, " ")
 		.replace(/«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|\x60[^\x60\n]*\x60/gu, " название ")
@@ -96,9 +96,7 @@ export function classifyTask(text: string, priorLong = false) {
 		) &&
 		/(?:код|исходник|полн[а-я]*|целиком|с нуля|кликер)/u.test(s) &&
 		!/коротк|фрагмент|одн[ау] строк|объясни|пример|ошибк|почему/u.test(s)
-	const extended =
-		(book.test(s) && detailed.test(s)) ||
-		(priorLong && (more || /продолжи|допиши|по частям/u.test(s)))
+	const extended = book.test(s) && detailed.test(s)
 	return { task: true, bulk: flood.test(s) || quantity || project || extended }
 }
 
@@ -108,7 +106,7 @@ export function declinesTask(
 	ownParent?: string,
 ) {
 	if (!policy.personal && !policy.bulk) return false
-	const kind = classifyTask(text, (ownParent?.length ?? 0) >= 1200)
+	const kind = classifyTask(text)
 	// Keep requests for emotional support conversational, even when they
 	// contain an imperative. Actual personal tool access stays disabled.
 	if (!kind.bulk && seriousPair(text, "")) return false
@@ -169,10 +167,39 @@ export function taskText(
 		.join("\n")
 }
 
+// Explicit requests to explain, show an example or continue an answer may be
+// long. Genuine bulk classifications above still take precedence.
+const detailRequest =
+	/(?<![\p{L}\p{N}])(?:подробн\p{L}*|детальн\p{L}*|детальнее|объясн\p{L}*|обьясн\p{L}*|поясн\p{L}*|распиш\p{L}*|распис\p{L}*|разбер\p{L}*|разбор\p{L}*|пример\p{L}*|(?<![\p{L}\p{N}])код(?:а|у|ом|е|ы|ов)?(?!\p{L})|список\p{L}*|по шагам|по пунктам|целиком|полностью|инструкц\p{L}*|продолж\p{L}*|допиши|дописать|дальше|сравни\p{L}*|сравнен\p{L}*|переведи|перевод\p{L}*|объяснение|распиши|exactly|in detail|detailed|explain\p{L}*|example code|step by step)(?!\p{L})|^(?:ещ[её]|еще|продолжи|дальше|допиши)[!?.…\s]*$/iu
+
+function normalizedRequest(text: string): string {
+	return text
+		.normalize("NFKC")
+		.replace(/^\s*>.*$/gmu, " ")
+		.replace(/«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|\x60[^\x60\n]*\x60/gu, " ")
+		.replace(/ё/gu, "е")
+		.replace(/\s+/gu, " ")
+		.trim()
+}
+
+/** A detailed answer is expected for an explicit explanation/example/code request. */
+export function detailedAnswerRequest(text: string): boolean {
+	const s = normalizedRequest(text)
+	if (!s) return false
+	if (classifyTask(s).bulk) return false
+	return detailRequest.test(s)
+}
+
 // A paraphrase may slip past the request classifier. Guard the full payload
 // before Telegram splits it, including earlier partials in the same turn.
-export function excessiveAnswer(text: string | undefined, sent: readonly string[]) {
+// Explicit detail requests and staff bypass this guard; genuine bulk keeps it.
+export function excessiveAnswer(
+	text: string | undefined,
+	sent: readonly string[],
+	request?: string,
+) {
 	if (!text) return false
+	if (request !== undefined && detailedAnswerRequest(request)) return false
 	const total = [...sent, text].join("\n")
 	return total.length > 3500 || (total.match(/\S+/gu)?.length ?? 0) >= 500
 }

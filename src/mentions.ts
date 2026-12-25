@@ -99,11 +99,21 @@ export function isNativeAddressed(
 // Do not turn a third-person reference into a summons. Keep ambiguous cases,
 // explicit handles, custom patterns and questions directed to Yuki herself.
 const indirectBefore =
-	/(?:^|[^\p{L}])(?:у|для|к|с|со|о|об|от|без|про|как|как (?:те|тебе|вам)|вместо|кроме|возле|насчёт|насчет|наша|где|спроси(?:те)?|позови(?:те)?|передай(?:те)?|скажи(?:те)?|напиши(?:те)?)\s+$/iu
+	/(?:^|[^\p{L}])(?:у|для|к|с|со|о|об|от|без|про|как|как (?:те|тебе|вам)|вместо|кроме|возле|насчёт|насчет|наша|где|спроси(?:те)?|позови(?:те)?|передай(?:те)?|скажи(?:те)?|напиши(?:те)?|расскажи(?:те)?\s+(?:про|о|об)|вид(?:ел[аи]?|ели|ишь|ит|им|ите|ят)|вижу|сказал[аи]?|скажу|говор(?:ил[аи]?|ю|ит)|спросил[аи]?|спрошу|спрашивал[аи]?|позвал[аи]?|звал[аи]?|зову|передал[аи]?|передам|люблю|любит|обожаю|обожает|ненавижу|ненавидит|зна(?:ю|ешь|ет|ем|ете|ют)|слышал[аи]?|слышу|слышит|дума(?:ю|ешь|ет|ют))\s+$/iu
 const indirectAfter =
 	/^\s+(?:(?:вообще|тут|там|тоже|уже|же|сейчас|ещ[её]|это|всегда|не)\s+){0,4}(?:может|умеет|понимает|знает|видит|читает|говорит|пишет|отвечает|молчит|думает|работает|хочет|пойм[её]т|сможет|ответит|написала|говорила|сказала|считает|похожа|такая|бот)(?!\p{L})/iu
 const directAfter =
 	/^[\s,!?]+(?:ты|вы|тебе|тебя|у тебя|подскажи|скажи|глянь|посмотри|проверь|расскажи|помоги|можешь|думаешь)(?!\p{L})/iu
+// A bare name before a short question ("Юки может помочь?", "Юки на
+// сервере?") is an address, not third-person gossip. Qualifiers such as
+// "а Юки вообще может..." or "а юки ещё не..." keep the third-person reading.
+const questionAddressHead = /^(?:а|ну|так)[ ,]+$/iu
+const questionAddressTail = /[?？][\s.!…]*$/u
+const thirdPersonQualifier = /(?<!\p{L})(?:ещ[её]|уже|вообще|пока|так и|раньше|больше)(?!\p{L})/iu
+const directAddressQuestion = (head: string, tail: string) =>
+	(head === "" || questionAddressHead.test(head)) &&
+	questionAddressTail.test(tail) &&
+	!thirdPersonQualifier.test(tail)
 
 /** Use this for both local and SDK matching so a second matcher cannot undo it. */
 export function groupAddressText(parts: readonly AddressPart[]): string {
@@ -114,24 +124,29 @@ export function groupAddressText(parts: readonly AddressPart[]): string {
 				(name: string, at: number, text: string) => {
 					const tail = text.slice(at + name.length)
 					if (directAfter.test(tail)) return name
-					const head = text.slice(0, at)
+					const before = text.slice(0, at)
+					const head = before.replace(/^[ \t]+/u, "")
 					if (
 						/(?:^|\s)(?:пост|ответ|слов[ао]|аватарка|стикер|комментарий|фраза|цитата|сообщение)\s+$/iu.test(
-							head,
+							before,
 						) &&
 						/^(?:\s*|\s+(?:про|в|уже|мне|тоже|был|снова)(?!\p{L}).*|[.!?]+)$/iu.test(tail.trimEnd())
 					)
 						return " "
 					if (
-						/^(?:а |так |ну )?$/u.test(head.trimStart()) &&
+						/^(?:а |так |ну )?$/u.test(head) &&
 						/^\s+(?:(?:ещ[её]|уже|пока|так и)\s+)?(?:не\s+)?(?:на сервере|на впс|в онлайне|в чате|тут вообще)(?=[?!. ]|$)/iu.test(
 							tail,
-						)
+						) &&
+						(head !== "" || thirdPersonQualifier.test(tail))
 					)
 						return " "
 					// "вопрос к Юки" is addressed to her, unlike "подошёл к Юки".
-					if (/(?:^|[^\p{L}])вопрос(?:ы|ов|ик)?\s+к\s+$/iu.test(head)) return name
-					return indirectBefore.test(text.slice(0, at)) || indirectAfter.test(tail) ? " " : name
+					if (/(?:^|[^\p{L}])вопрос(?:ы|ов|ик)?\s+к\s+$/iu.test(before)) return name
+					if (directAddressQuestion(head, tail)) {
+						if (indirectAfter.test(tail) || indirectBefore.test(before)) return name
+					}
+					return indirectBefore.test(before) || indirectAfter.test(tail) ? " " : name
 				},
 			),
 		)

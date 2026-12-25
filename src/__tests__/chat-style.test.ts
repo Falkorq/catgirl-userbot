@@ -252,6 +252,12 @@ it("cleans conversational dashes in longer, multi-line, mixed-script and photo r
 	assert.equal(casualReply("Это — мой кот.", "кто"), "это мой кот")
 	assert.equal(casualReply("Ну — я за кота", "кто"), "ну я за кота")
 	assert.equal(casualReply("кот—это святое", "кто"), "кот это святое")
+	assert.equal(casualReply("Нет — это не так.", "что"), "нет, это не так")
+	assert.equal(casualReply("Нет — не так.", "что"), "нет, не так")
+	assert.equal(
+		casualReply("Это приветствие — используется при встрече.", "что"),
+		"это приветствие, используется при встрече",
+	)
 	assert.equal(
 		casualReply("глянь – он уснул\nвот -- это кадр", "фото"),
 		"глянь, он уснул\nвот это кадр",
@@ -388,6 +394,14 @@ it("does not turn filler words from corrections into a discussion topic", () => 
 	assert.equal(state.chats["8"].interest, 53)
 	state.chats["8"].topic = "просто"
 	assert.doesNotMatch(formatStateSummary({ state, chatId: "8", now }) ?? "", /просто/)
+})
+
+it("keeps hardcoded sticker tastes out of the chat prompt", () => {
+	for (const text of ["мяу", "как дела", "подари стикер"]) {
+		const prompt = chatStylePrompt(text, false)
+		assert.doesNotMatch(prompt, /Ванилл|подмигиван|розовая девочка|лапка и :3|Тебе нравятся/u, text)
+	}
+	assert.match(chatStylePrompt("мяу", false), /message sticker/u)
 })
 
 it("uses the same contextual guidance across conversations, with no interpolation of banter", () => {

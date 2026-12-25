@@ -37,7 +37,12 @@ async function setup(t: TestContext) {
 		allowFrom: dms,
 		groups: Object.fromEntries(groups.map((g) => [g, { allowFrom: ["*"] }])),
 		prioritySenders: { owner: "7" },
-		autonomy: { enabled: true, chats, introductions: dms.slice(1) },
+		autonomy: {
+			enabled: true,
+			chats,
+			introductions: dms.slice(1),
+			subjects: ["игры", "аниме", "музыка"],
+		},
 		socialMemory: { enabled: true },
 		backgroundSearch: { enabled: true, dailyLimit: 12 },
 	})
@@ -146,6 +151,49 @@ it("uses scoped interests and never turns a historical plan into a reminder", as
 	assert.equal(decisions[0]?.reason, "own")
 	assert.equal(decisions[0]?.note, "головоломки")
 	await a.flush()
+})
+
+it("does not invent default subjects or interests when autonomy config omits them", async (t) => {
+	const { options, config, contact, sent, decisions } = await setup(t)
+	config.autonomy.chats = ["7"]
+	config.autonomy.subjects = []
+	contact("7")
+	options.ownInterest = () => undefined
+	const a = await openAutonomy(options)
+	await a.tick()
+	assert.equal(decisions.length, 0)
+	assert.equal(sent.length, 0)
+	await a.flush()
+})
+
+it("does not hardcode interests in the opening prompt", async () => {
+	const prompts: string[] = []
+	const model = {
+		llm: {
+			complete: async (request: Record<string, unknown>) => {
+				prompts.push(String(request.systemPrompt))
+				return {
+					text: '{"kind":"silence"}',
+					provider: "opencode-go",
+					model: "deepseek-v4.1-flash",
+					agentId: "userbot",
+					usage: {},
+					execution: { mode: "direct-provider" },
+				}
+			},
+		},
+	} as unknown as PluginRuntime
+	await decideOpening(
+		model,
+		{ reason: "own", group: false, mood: "" },
+		new AbortController().signal,
+	)
+	assert.equal(prompts.length, 1)
+	assert.doesNotMatch(
+		prompts[0] ?? "",
+		/коты, игры|странные механики|монтаж и визуал|ночные мысли|аниме и персонажи/u,
+	)
+	assert.match(prompts[0] ?? "", /переданный повод/u)
 })
 
 it("never opens wildcard or disabled destinations, even when ordinary messages are allowed", async (t) => {

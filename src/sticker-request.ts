@@ -5,6 +5,7 @@ import {
 	getStickerSetDocuments,
 	type InstalledSticker,
 	installedStickerCatalog,
+	listInstalledStickerSets,
 	pickRecentSticker,
 	recentDrawingIds,
 	requestedEmotion,
@@ -14,7 +15,7 @@ import {
 	unsuitable,
 } from "./actions.js"
 import { selectExpression, supportsInstalledMood } from "./expressions.js"
-import { drawingById } from "./sticker-drawings.js"
+import { drawingById, reviewedSet } from "./sticker-drawings.js"
 import { checkedSignature } from "./sticker-signatures.js"
 
 type Request = {
@@ -24,6 +25,8 @@ type Request = {
 	recent?: boolean
 	preferredIds?: readonly string[]
 	allowMoodFallback?: boolean
+	/** Trusted owner explicitly asked for this pack; otherwise only installed/reviewed sets. */
+	allowUnreviewedSet?: boolean
 }
 
 function exact(sticker?: InstalledSticker): StickerSelection | undefined {
@@ -39,7 +42,12 @@ export async function selectStickerRequest(
 	request: Request,
 	pick: (n: number) => number = randomInt,
 ): Promise<StickerSelection | undefined> {
-	const { setName, index, emoji, recent, preferredIds = [] } = request
+	const { setName, index, emoji, recent, preferredIds = [], allowUnreviewedSet = false } = request
+	if (setName && !allowUnreviewedSet && !reviewedSet(setName)) {
+		const installed = await listInstalledStickerSets(client).catch(() => [])
+		const wanted = setName.toLowerCase()
+		if (!installed.some((set) => set.shortName.toLowerCase() === wanted)) return
+	}
 	if (setName || (recent && emoji)) {
 		const rows = setName
 			? await getStickerSetDocuments(client, accountId, setName)

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { isPersonalFollowup } from "./dialogue-focus.js"
-import { isClarification, isQuestion } from "./questions.js"
+import { asksQuestion, isClarification, isQuestion } from "./questions.js"
 
 const MINUTE = 60_000
 const DAY = 1440 * MINUTE
@@ -461,7 +461,7 @@ export async function openContinuity(options: Options): Promise<ContinuityStore>
 		if (outcome.replyText?.trim() && (!previous || previous.at <= at)) {
 			// A clarification needn't close Yuki's pending question. Carry it
 			// through one explanation without extending the original deadline.
-			const question = isQuestion(outcome.replyText)
+			const question = asksQuestion(outcome.replyText)
 			const clarified =
 				!question &&
 				previous?.question &&
@@ -492,7 +492,7 @@ export async function openContinuity(options: Options): Promise<ContinuityStore>
 		const at = now.getTime()
 		const prior = contacts.get(person)
 		contacts.set(person, { lastAt: at, visits: prior?.visits ?? 1 })
-		active.set(person, { at, question: isQuestion(replyText), topic: hobbyTopic(replyText) })
+		active.set(person, { at, question: asksQuestion(replyText), topic: hobbyTopic(replyText) })
 		trim(at)
 		save()
 	}

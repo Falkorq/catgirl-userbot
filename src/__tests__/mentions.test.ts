@@ -62,6 +62,55 @@ describe("group mention patterns", () => {
 			)
 	})
 
+	it("recognizes third-person verbs and direct questions without a comma", () => {
+		const patterns = collectMentionPatterns({ configuredPatterns: [] })
+		const matches = (text: string) =>
+			matchesLocalMention(groupAddressText([{ message: text }]), patterns)
+		for (const text of [
+			"Я вчера видел Юки, она смешно упала",
+			"Я вчера видела Юки",
+			"Я вижу Юки",
+			"Я люблю Юки",
+			"Я обожаю Юки",
+			"Я ненавижу Юки",
+			"Я сказал Юки, что это плохая идея",
+			"Она сказала Юки",
+			"Он говорил Юки",
+			"Я спросил Юки",
+			"Он позвал Юки, но она не пришла",
+			"Она звала Юки",
+			"Я передал Юки, что ты звала",
+			"Я знаю Юки",
+			"Он знает Юки",
+			"Я слышал Юки",
+			"расскажи про Юки",
+			"расскажи о Юки",
+		])
+			assert.equal(matches(text), false, text)
+		for (const text of [
+			"Юки может помочь?",
+			"Юки может?",
+			"Юки не знает?",
+			"Юки знает?",
+			"Юки на сервере?",
+			"Юки в онлайне?",
+			"Юки пишет?",
+			"Юки, можешь помочь?",
+			"Юки не спит?",
+			"Юки тут?",
+			"а Юки может помочь?",
+		])
+			assert.equal(matches(text), true, text)
+		for (const text of [
+			"а юки еще не на сервере?",
+			"почему юки не видит сообщения?",
+			"а Юки вообще может заходить в профили?",
+			"Юки не отвечает",
+			"юки сказала что посмотрит",
+		])
+			assert.equal(matches(text), false, text)
+	})
+
 	it("does not match a substring inside another word", () => {
 		assert.equal(matchesLocalMention("это клюки, а не юки", ["юки"]), true)
 		assert.equal(matchesLocalMention("это клюки", ["юки"]), false)

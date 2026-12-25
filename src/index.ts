@@ -32,6 +32,7 @@ import { NewMessage, Raw } from "telegram/events/index.js"
 import { UpdateConnectionState } from "telegram/network/index.js"
 import type { Static } from "typebox"
 import {
+	assertReactionEmojisAllowed,
 	getMessageReactions,
 	installedStickerCatalog,
 	invalidateStickerCache,
@@ -510,6 +511,11 @@ const TELEGRAM_USERBOT_CONFIG_SCHEMA = {
 					introductions: { type: "array", items: { type: "string" } },
 					disabledChats: { type: "array", items: { type: "string" } },
 					disabledUsers: { type: "array", items: { type: "string" } },
+					subjects: {
+						type: "array",
+						maxItems: 16,
+						items: { type: "string", maxLength: 40 },
+					},
 				},
 			},
 			socialMemory: {
@@ -2056,6 +2062,7 @@ async function handleReactAction(
 	if (!messageId) {
 		throw new Error("[telegram-userbot] react needs messageId, or run it as a reply to a message")
 	}
+	if (!remove) assertReactionEmojisAllowed(emojis)
 	const target = resolveActionTarget(ctx)
 
 	const outcome = await withTelegramClient({
@@ -2181,6 +2188,7 @@ async function handleStickerAction(
 				recent,
 				emoji,
 				preferredIds,
+				allowUnreviewedSet: hasTrustedRequester(ctx),
 				allowMoodFallback: true,
 			})
 			if (!selected)
@@ -7354,6 +7362,7 @@ export const createGatewayAdapter = (
 									now: stateNow,
 									threshold: groupConfig.participationThreshold ?? 0.55,
 									cooldownMs: groupConfig.participationCooldownMs ?? 45_000,
+									participationChance: groupConfig.participationChance ?? 0.3,
 								})
 								if (!gate.dispatch) {
 									recordConversation(false)
@@ -8305,7 +8314,7 @@ export const createGatewayAdapter = (
 											checkTasks &&
 											policy.bulk &&
 											!commandAuthorized &&
-											excessiveAnswer(payload.text, deliveredText)
+											excessiveAnswer(payload.text, deliveredText, text)
 										) {
 											if (!deliveredMedia && !deliveredText.length) await refuse()
 											else refused = true

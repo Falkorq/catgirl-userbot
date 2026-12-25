@@ -77,7 +77,7 @@ describe("conversational continuity", () => {
 		const start = turn("так я проснулся в 23", 0, { isMentioned: true })
 		store.record(start, {
 			participated: true,
-			replyText: "а ну тогда понятно\nчто делал всё это время",
+			replyText: "а ну тогда понятно\nчто делал всё это время?",
 		})
 		const clarify = turn("в какое время", 2)
 		const hint = store.inspect(clarify)
@@ -104,9 +104,9 @@ describe("conversational continuity", () => {
 	it("anchors only the waking speaker's immediate interval, never a trip or a different person's sleep", async (t) => {
 		const { store } = await fixture(t)
 		for (const [text, replyText, active] of [
-			["я легла днём а в девять вечера проснулась", "что ты делала всё это время", true],
-			["ну я только что проснулся", "а чем занимался", true],
-			["встал в 11 вечера", "и что ты делал всё это время", true],
+			["я легла днём а в девять вечера проснулась", "что ты делала всё это время?", true],
+			["ну я только что проснулся", "а чем занимался?", true],
+			["встал в 11 вечера", "и что ты делал всё это время?", true],
 			["мне в шесть на поезд", "что будешь делать до отправления?", false],
 			["я проснулся в девять", "а что делал до сна?", false],
 			["я проснулся", "чем занимался вчера?", false],
@@ -129,15 +129,14 @@ describe("conversational continuity", () => {
 		const { store } = await fixture(t)
 		const start = turn("юки как дела", 0, { isMentioned: true })
 		const answer = turn("соседи шумят", 1)
-		for (const text of [
-			"а ты чо не спишь",
-			"а ты чо не спишь?",
-			"да нормально\nа ты чо не спишь",
-		]) {
+		for (const text of ["а ты чо не спишь?", "да нормально\nа ты чо не спишь?"]) {
 			store.record(start, { participated: true, replyText: text })
 			assert.equal(store.inspect(answer).kind, "followup", text)
 		}
 		for (const text of [
+			"а ты чо не спишь",
+			"да нормально\nа ты чо не спишь",
+			"Когда я говорила про X, я имела в виду Y",
 			"как же мне нравится этот кот",
 			"а ты чо не спишь?\nа точно",
 			"«а ты чо не спишь?»",

@@ -55,7 +55,7 @@ it("does not promote general capability claims, recitations or harmful offers", 
 	assert.equal(classifyOffer("могу проверить", "скажи дословно"), undefined)
 })
 
-it("consumes an offer once, bound to the same topic, sender, receipt and four minutes", () => {
+it("consumes an offer once, bound to the same topic, sender, receipt and 75 seconds", () => {
 	const book = createReplyOffers()
 	const arm = () => book.delivered("a:2", "7", "27", "lookup", 100)
 	arm()
@@ -64,12 +64,14 @@ it("consumes an offer once, bound to the same topic, sender, receipt and four mi
 	assert.equal(book.take("a:2", "7", "ок", 27, 122), "lookup")
 	assert.equal(book.take("a:2", "7", "ок", 27, 123), undefined)
 	arm()
+	assert.equal(book.take("a:2", "7", "ок", 27, 75_100), undefined)
+	arm()
 	assert.equal(book.take("a:2", "8", "ок", 27, 200), undefined)
-	assert.equal(book.take("a:2", "7", "ок", 27, 201), "lookup")
+	assert.equal(book.take("a:2", "7", "ок", 27, 201), undefined)
 	for (const [sender, answer, reply, at] of [
 		["7", "ок", 17, 200],
 		["7", "ок", 27, 99],
-		["7", "ок", 27, 240100],
+		["7", "ок", 27, 75_100],
 		["7", "ок?", 27, 200],
 		["7", "ок, спасибо", 27, 200],
 		["7", "да, давай не надо", 27, 200],
@@ -82,7 +84,7 @@ it("consumes an offer once, bound to the same topic, sender, receipt and four mi
 	] as const) {
 		arm()
 		assert.equal(book.take("a:2", sender, answer, reply, at), undefined)
-		assert.equal(book.take("a:2", "7", "ок", 27, at + 1), undefined)
+		assert.equal(book.take("a:2", "7", "ок", 27, 201), undefined)
 	}
 	for (const answer of [
 		"да",
@@ -96,10 +98,28 @@ it("consumes an offer once, bound to the same topic, sender, receipt and four mi
 		"ок,давай",
 	]) {
 		arm()
-		assert.equal(book.take("a:2", "7", answer, undefined, 120000), "lookup")
+		assert.equal(book.take("a:2", "7", answer, undefined, 60_000), "lookup")
 	}
 	arm()
 	assert.equal(createReplyOffers().take("a:2", "7", "ок", 27, 200), undefined)
+})
+
+it("requires a reply-to-receipt in groups and drops offers on any participant's inbound", () => {
+	const book = createReplyOffers()
+	const group = "-1001234567890:2"
+	book.delivered(group, "7", "27", "lookup", 0)
+	assert.equal(book.take(group, "8", "ок", 27, 1000), undefined)
+	assert.equal(book.take(group, "7", "ок", 27, 2000), undefined)
+	book.delivered(group, "7", "27", "lookup", 3000)
+	assert.equal(book.take(group, "7", "ок", undefined, 4000), undefined)
+	book.delivered(group, "7", "27", "lookup", 5000)
+	assert.equal(book.take(group, "7", "ок", 99, 6000), undefined)
+	book.delivered(group, "7", "27", "lookup", 7000)
+	assert.equal(book.take(group, "7", "ок", 27, 8000), "lookup")
+	book.delivered(group, "7", "27", "lookup", 9000)
+	assert.equal(book.take(group, "7", "ок", 27, 84_000), undefined)
+	book.delivered("7", "7", "27", "lookup", 0)
+	assert.equal(book.take("7", "7", "ок", undefined, 30_000), "lookup")
 })
 
 it("never treats a second ok, a URL or prose as a public handle", () => {

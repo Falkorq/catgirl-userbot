@@ -403,6 +403,17 @@ export async function openAutonomy(o: Options) {
 				if (group && reason === "own" && at - last > day) continue
 				const interest = o.ownInterest?.(target, new Date(at))
 				const own = interest && !muted(interest, 0) ? interest : undefined
+				const configuredSubjects = o.config.autonomy.subjects ?? []
+				const allowedSubjects = configuredSubjects.filter((subject) => !muted(subject, 0))
+				const ownSubject =
+					reason === "own"
+						? (own ??
+							(allowedSubjects.length
+								? allowedSubjects[today % allowedSubjects.length]
+								: undefined))
+						: undefined
+				// No built-in tastes: without a learned or configured subject there is no own opener.
+				if (reason === "own" && !ownSubject) continue
 				if (group && (reason === "plan" || reason === "joke")) target.replyToId = note?.messageId
 				const key = hash(
 					person(target),
@@ -427,13 +438,12 @@ export async function openAutonomy(o: Options) {
 					})
 					continue
 				}
-				const subject =
-					note?.text ?? (reason === "own" ? (own ?? ["игры", "аниме", "музыка"][today % 3]) : "")
+				const subject = note?.text ?? (reason === "own" ? (ownSubject ?? "") : "")
 				const topic = !note && muted(subject, 0) ? undefined : o.newsTopic(subject)
 				// Don't provide private notes for an address to the whole group.
 				const context =
-					reason === "own" && own
-						? own
+					reason === "own" && ownSubject
+						? ownSubject
 						: !group || target.replyToId
 							? note?.text.slice(0, 180)
 							: topic?.title

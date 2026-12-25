@@ -41,7 +41,7 @@ Merge these keys under `channels.telegram-userbot`. The sample lets one person a
 | Mode | English | Русский |
 |---|---|---|
 | `mention` | Wait for a direct address or a reply. | Дождаться обращения или ответа на сообщение Юки. |
-| `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. |
+| `smart` | Set `requireMention` to `false`. Score the message in context and respect a cooldown. A topic hit or a question alone can qualify. `participationChance` (default `0.3`) is the probability of speaking when the score passes `participationThreshold` (default `0.55`); set it to `0.5` to join half of qualifying turns. | Поставить `requireMention: false`. Учитывать контекст и паузу после предыдущего вмешательства. Подходит тема или вопрос по отдельности. `participationChance` (по умолчанию `0.3`) — вероятность ответить, когда оценка прошла `participationThreshold` (по умолчанию `0.55`); поставь `0.5`, чтобы отвечать на половину подходящих реплик. |
 | `always` | Consider every admitted message. The agent can still choose silence. | Рассматривать все разрешённые сообщения. Юки всё ещё может промолчать. |
 
 ## Task refusals
@@ -51,11 +51,13 @@ The two settings are independent. Both default to off under `channels.telegram-u
 | Setting | English | Русский |
 |---|---|---|
 | `declineTasksFrom` | Use an array of quoted numeric Telegram user IDs. Yuki can still chat with these senders. An ordinary conversation with them cannot invoke tools. | Укажи числовые ID строками в массиве. Юки продолжит разговаривать с этими людьми. В обычной беседе их поручения не запускают инструменты. |
-| `groups.<id>.declineBulkTasks` | Set to `true` for one exact group. Yuki declines recognized floods, oversized assignments and follow-ups to long answers. | Включи для конкретной группы. Просьбы заспамить чат, прислать огромный текст или продолжить длинный пересказ получат короткий отказ. |
+| `groups.<id>.declineBulkTasks` | Set to `true` for one exact group. Yuki declines recognized floods, oversized assignments and genuine bulk continuations. A follow-up to Yuki's normal long answer is not bulk. | Включи для конкретной группы. Просьбы заспамить чат, прислать огромный текст или продолжить настоящий объёмный пересказ получат короткий отказ. Уточнение к обычному длинному ответу Юки не считается объёмным заданием. |
 
 A request addressed to Yuki gets one «не» and a reviewed sticker as a reply to the source message. The channel waits for a text receipt and checks permissions again before sending the sticker. If Telegram cannot confirm delivery, the channel skips a retry. Within 30 seconds it can send one refusal per person and up to two per room and topic. The cooldown lives in memory and resets on restart.
 
-В обычном разговоре Юки отвечает сама. Решение о поручении опирается на автора сообщения, текст и ответ в той же ветке. Имя в цитате не меняет права. В группе с включённым правилом для длинных заданий есть запасная проверка ответа перед разбивкой. Для участников без командного доступа она срабатывает на 500 словах или после 3 500 знаков. У коротких вопросов, запросов на забывание и действующих команд модерации свои обработчики.
+A follow-up to Yuki's normal long answer is not a bulk task. The delivery guard for members without command access still blocks oversized output for floods, quantity and project requests, while explicit requests to explain in detail, show example code or continue are delivered. Staff with command access and full-access accounts are not blocked by that guard.
+
+В обычном разговоре Юки отвечает сама. Решение о поручении опирается на автора сообщения, текст и ответ в той же ветке. Имя в цитате не меняет права. В группе с включённым правилом для длинных заданий есть запасная проверка ответа перед разбивкой. Для участников без командного доступа она срабатывает на 500 словах или после 3 500 знаков, кроме ответов на явные просьбы объяснить подробно, показать пример кода или продолжить. У коротких вопросов, запросов на забывание и действующих команд модерации свои обработчики.
 
 ## Channel posts
 
@@ -122,9 +124,9 @@ The last checked drawing per mood is remembered for up to a day so a restart doe
 
 Юки помнит до суток, какой проверенный стикер последним выбрала для каждой эмоции. Если подходит только один рисунок, он может повториться после обычной паузы.
 
-After someone mentions fear or distress, Yuki pauses automatic stickers and reactions for that speaker in that conversation for up to eight minutes. A direct sticker request still goes to the agent. The temporary flag contains a message ID and timestamp. It is cleared on restart.
+After someone mentions fear or distress, Yuki pauses automatic stickers and reactions for that speaker in that conversation for up to three minutes. Hyperbole, a sports match worry or physical pain does not trigger the pause; laughter or an obvious topic change clears it earlier. A direct sticker request still goes to the agent. The temporary flag contains a message ID and timestamp. It is cleared on restart.
 
-Если собеседник говорит, что ему страшно или тяжело, Юки делает паузу в автоматических стикерах и реакциях для этого человека в этой беседе. Пауза длится до восьми минут. Явную просьбу о стикере по-прежнему получает модель. В оперативной памяти остаются только номер сообщения и время.
+Если собеседник говорит, что ему страшно или тяжело, Юки делает паузу в автоматических стикерах и реакциях для этого человека в этой беседе. Пауза длится до трёх минут. Гипербола, переживание за матч или физическая боль паузу не включают; смех или явная смена темы снимают её раньше. Явную просьбу о стикере по-прежнему получает модель. В оперативной памяти остаются только номер сообщения и время.
 
 ## Video previews
 
@@ -161,7 +163,8 @@ Place the following under `channels.telegram-userbot` **after** testing a DM, re
     "chats": ["123456789"],
     "introductions": [],
     "disabledChats": [],
-    "disabledUsers": []
+    "disabledUsers": [],
+    "subjects": ["игры", "книги", "музыка"]
   },
   "backgroundSearch": { "enabled": false, "dailyLimit": 2 }
 }
@@ -181,6 +184,7 @@ For the isolated model calls, the host must authorize the `userbot` agent and th
 }
 ```
 
+- **Interests.** `autonomy.subjects` is an optional list of own-topic subjects for autonomous openers. There are no built-in tastes or sticker preferences in the prompt: with no learned interest and an empty list, Yuki skips the "own" opener. **Интересы.** `autonomy.subjects` — необязательный список тем для собственных инициатив. Встроенных вкусов и любимых стикеров в промпте нет: если интерес не выучен и список пуст, инициатива «своя тема» пропускается.
 - **Timing.** The account waits at least 90 minutes between starts, five hours in the same room and an hour after chat activity. A quiet day is valid. **Интервалы.** Между инициативами проходит минимум 90 минут на аккаунт и пять часов в том же чате. После активности в чате Юки ждёт хотя бы час.
 - **Model.** The [initiative](../src/initiative-model.ts), [game](../src/crocodile-game.ts), [post](../src/post-comment-model.ts) and [sticker](../src/sticker-tone.ts) modules check the direct provider and model ID. **Модель.** Замена провайдера может отключить эти функции даже при исправной обычной переписке.
 - **News.** To enable news, configure Brave in OpenClaw and opt in with `backgroundSearch.enabled`. Search topics are restricted to the [source catalogue](../src/yuki-news.ts). **Новости.** Подключи Brave в OpenClaw и включи `backgroundSearch.enabled`. Поиск работает только с темами из каталога.

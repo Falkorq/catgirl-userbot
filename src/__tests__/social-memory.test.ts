@@ -41,7 +41,9 @@ describe("social notebooks", () => {
 		add("понятно", 1)
 		assert.match(add("что обо мне помнишь", 2).reply ?? "", /переписку вижу/u)
 		for (let i = 3; i < 10; i++) add("ну да", i)
-		assert.match(add("что ты обо мне помнишь", 11).reply ?? "", /ты часто пишешь/u)
+		const styleOnly = add("что ты обо мне помнишь", 11).reply ?? ""
+		assert.match(styleOnly, /переписку вижу/u)
+		assert.doesNotMatch(styleOnly, /ты часто пишешь|смеёшься|чередуешь/u)
 		add("я люблю шахматы", 12)
 		assert.equal(add("что ты обо мне помнишь", 13).reply, "ты любишь шахматы")
 		add("забудь", 14)
@@ -594,6 +596,135 @@ describe("social notebooks", () => {
 		body.row.senderId = "8"
 		await writeFile(file, JSON.stringify(body))
 		await assert.rejects(make(1), /Invalid social memory/)
+	})
+	it("distinguishes explicit memory forget commands from ordinary забудь phrases", () => {
+		for (const text of [
+			"забудь",
+			"забудь всё",
+			"забудь все",
+			"забудь это",
+			"забудь обо мне",
+			"забудь мои заметки",
+			"забудь мою память",
+			"забудь память",
+			"юки, забудь всё, пожалуйста",
+			"удали из памяти",
+			"сотри из памяти",
+			"удали из памяти всё",
+		])
+			assert.equal(socialMemoryCommand(text), "forget", text)
+		for (const text of [
+			"забудь про грусть",
+			"забудь, что я грустный",
+			"забудь про это, давай о другом",
+			"забудь про это",
+			"забудь про прошлое",
+			"не забудь",
+			"он сказал забудь",
+			"«забудь»",
+		])
+			assert.equal(socialMemoryCommand(text), undefined, text)
+		for (const text of [
+			"забудь про аниме",
+			"забудь про кино, пожалуйста",
+			"забудь про игры",
+			"забудь про план",
+			"удали из памяти аниме",
+		])
+			assert.equal(socialMemoryCommand(text), "forget-topic", text)
+	})
+	it("keeps other memory on ordinary забудь phrases and removes only the requested topic", async (t) => {
+		const { add, current, store } = await fixture(t)
+		add("я люблю аниме и игры", 1)
+		add("я люблю шахматы", 2)
+		add("завтра посмотрю аниме про кота", 3)
+		add("я сейчас пишу код на python", 4)
+		const before = current().map((n) => n.text)
+		for (const [i, text] of [
+			"забудь про грусть",
+			"забудь, что я грустный",
+			"забудь про это, давай о другом",
+			"забудь про это",
+		].entries()) {
+			const result = add(text, 5 + i)
+			assert.equal(result.reply, undefined, text)
+			assert.deepEqual(
+				current().map((n) => n.text),
+				before,
+				text,
+			)
+		}
+		assert.equal(
+			store.recoverWithdrawal({ ...dm, text: "забудь про грусть", now: now(10), messageId: 11 }),
+			false,
+		)
+		assert.deepEqual(
+			current().map((n) => n.text),
+			before,
+		)
+		const deleted = add("забудь про аниме", 12)
+		assert.match(deleted.reply ?? "", /аниме/u)
+		assert.ok(!current().some((n) => /аниме/u.test(n.text)), "anime notes removed")
+		assert.ok(
+			current().some((n) => /шахматы/u.test(n.text)),
+			"unrelated preference kept",
+		)
+		assert.ok(
+			current().some((n) => /python/u.test(n.text)),
+			"unrelated fact kept",
+		)
+		assert.ok(!current().some((n) => n.kind === "plan"), "anime plan removed")
+		const recall = add("что ты обо мне помнишь", 13).reply ?? ""
+		assert.match(recall, /шахматы/u)
+		assert.doesNotMatch(recall, /аниме/u)
+		const wiped = add("забудь всё", 14)
+		assert.equal(wiped.reply, "удалила свои заметки о тебе здесь")
+		assert.deepEqual(current(), [])
+	})
+	it("clears plan notes on casual result and cancel phrasings", async (t) => {
+		const { add, current } = await fixture(t)
+		add("завтра посмотрю аниме про кота", 1)
+		add("уже глянул, норм", 2)
+		assert.equal(current().filter((n) => n.kind === "plan").length, 0)
+		add("сегодня поиграю в Геншин", 3)
+		add("отменил", 4)
+		assert.equal(current().filter((n) => n.kind === "plan").length, 0)
+		add("завтра дочитаю мангу", 5)
+		add("дочитал, норм", 6)
+		assert.equal(current().filter((n) => n.kind === "plan").length, 0)
+		add("завтра посмотрю фильм Аватар", 7)
+		add("посмотрел, пока норм", 8)
+		assert.equal(current().filter((n) => n.kind === "plan").length, 0)
+		add("завтра посмотрю сериал", 9)
+		add("уже посмотрел, всё норм", 10)
+		assert.equal(current().filter((n) => n.kind === "plan").length, 0)
+	})
+	it("rewrites private recall naturally without raw quotes, verbatim long notes or style inference", async (t) => {
+		const { add } = await fixture(t)
+		for (let i = 0; i < 7; i++) add("ну да", i + 1)
+		const styleOnly = add("что ты обо мне помнишь", 9).reply ?? ""
+		assert.match(styleOnly, /переписку вижу/u)
+		assert.doesNotMatch(styleOnly, /часто пишешь|смеёшься|чередуешь/u)
+		const longNote = "я люблю аниме про кота который путешествует по разным мирам и находит друзей"
+		add(longNote, 10)
+		add("я посмотрел фильм вчера вечером с друзьями", 11)
+		add("я пишу код на python", 12)
+		const reply = add("что ты обо мне помнишь", 13).reply ?? ""
+		assert.doesNotMatch(reply, /[«»"“”„]/u)
+		assert.doesNotMatch(reply, /у меня про тебя записано/u)
+		assert.ok(!reply.includes(longNote), "raw long note not echoed")
+		assert.doesNotMatch(reply, /я посмотрел|я пишу/u)
+		assert.match(reply, /ты любишь аниме/u)
+		assert.match(reply, /python/u)
+		assert.match(reply, /фильм/u)
+		assert.ok(reply.length < 260, reply)
+	})
+	it("tells the model that shared search may be keyword-only and empty output is not proof", async (t) => {
+		const { store } = await fixture(t)
+		const hint = store.contextHint({ ...dm, text: "у тебя память пустая?", now: now(1) }) ?? ""
+		assert.match(hint, /ключевым словам|файл/iu)
+		assert.match(hint, /не доказывает|не делай выводов/iu)
+		assert.doesNotMatch(hint, /семантический поиск работает/iu)
 	})
 	it("recognizes first-person commands only, including casual phrasing", () => {
 		assert.equal(socialMemoryCommand("юки, что ты обо мне помнишь?"), "recall")

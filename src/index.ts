@@ -7095,7 +7095,7 @@ export const createGatewayAdapter = (
 							return
 						}
 						if (intent === "pause") {
-							const room = isGroup && /в этом чате/iu.test(text)
+							const room = isGroup && /в этом (?:чате|группе)|в этот чат|в эту группу/iu.test(text)
 							if (!room || priorityRole(config, senderId, commandAuthorized))
 								await state.autonomy?.pause(socialInput, true, room)
 							return
@@ -7114,7 +7114,7 @@ export const createGatewayAdapter = (
 						let ack: string | undefined
 						if (!directed && (control || memoryAction)) return
 						if (directed && control && state.autonomy) {
-							const room = isGroup && /в этом чате/iu.test(text)
+							const room = isGroup && /в этом (?:чате|группе)|в этот чат|в эту группу/iu.test(text)
 							if (!room || role) {
 								await state.autonomy.pause(socialInput, control === "pause", room)
 								ack =
@@ -7136,8 +7136,11 @@ export const createGatewayAdapter = (
 								videoReceipts.forget({ chatId, senderId, threadId })
 								tone.forget(toneTopic(chatId, quoted), senderId)
 								sharedFailure = (await state.company?.withdraw({ ...socialInput, role })) === false
+							} else if (memoryAction === "forget-topic") {
+								sharedFailure = (await state.company?.withdraw({ ...socialInput, role })) === false
 							}
-							if (memoryAction === "forget") state.continuity?.forget(socialInput)
+							if (memoryAction === "forget" || memoryAction === "forget-topic")
+								state.continuity?.forget(socialInput)
 							if (memoryAction === "resume" || memoryAction === "pause")
 								state.continuity?.record(
 									{

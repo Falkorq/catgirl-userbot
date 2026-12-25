@@ -260,6 +260,47 @@ it("links a group plan only to its own author and thread and respects opt-outs",
 	assert.equal(initiativeCommand("юки, не пиши мне первой"), "pause")
 	assert.equal(initiativeCommand("можешь снова писать первой"), "resume")
 	assert.equal(initiativeCommand("он сказал «не пиши первой»"), undefined)
+	for (const text of [
+		"не пиши первая",
+		"не пиши мне первой, пожалуйста",
+		"пожалуйста не пиши мне первой",
+		"не пиши мне первой в этом чате",
+		"не пиши мне первой в этом группе",
+		"не пиши первой в этот чат",
+		"хватит писать мне первой",
+		"Юки, пожалуйста, не пиши первой",
+	])
+		assert.equal(initiativeCommand(text), "pause", text)
+	for (const text of ["не пиши", "пиши первой"])
+		assert.equal(initiativeCommand(text), undefined, text)
+	assert.equal(initiativeCommand("можешь снова писать первой, пожалуйста"), "resume")
+})
+
+it("follows up plan notes only within 48 hours instead of 7 days", async (t) => {
+	for (const [hours, expected] of [
+		[47, true],
+		[48, false],
+		[49, false],
+	] as const) {
+		const { options, config, contact, clock, decisions } = await setup(t)
+		config.autonomy.chats = ["8"]
+		const c = contact("8")
+		c.lastAt = ten - 8 * hour
+		c.notes = [{ kind: "plan", text: "досмотрю сериал", at: ten - hours * hour, messageId: 11 }]
+		const a = await openAutonomy(options)
+		await a.tick()
+		assert.equal(
+			decisions.some((d) => d.reason === "plan"),
+			expected,
+			`${hours}h`,
+		)
+		if (expected) {
+			assert.equal(decisions[0]?.reason, "plan")
+			assert.equal(decisions[0]?.note, "досмотрю сериал")
+		}
+		clock.at += hour
+		await a.flush()
+	}
 })
 
 it("skips overlapping own initiatives across different chats within 7 days", async (t) => {

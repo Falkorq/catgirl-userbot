@@ -275,6 +275,24 @@ describe("conversational continuity", () => {
 		}
 	})
 
+	it("does not forget continuity on ordinary забудь phrases but forgets an explicit memory request", async (t) => {
+		const { store } = await fixture(t)
+		store.record(plan, yes)
+		for (const [i, text] of [
+			"забудь про грусть",
+			"забудь, что я грустный",
+			"забудь про это, давай о другом",
+			"забудь про это",
+			"он написал забудь",
+		].entries()) {
+			store.record(turn(text, 1 + i), silent)
+			assert.equal(store.isBlocked(plan), false, text)
+			assert.equal(store.inspect(later).kind, "return", text)
+		}
+		store.record(turn("забудь про аниме", 7), silent)
+		assert.equal(store.inspect(later).kind, "none")
+	})
+
 	it("only suggests familiarity after separate visits and expires it", async (t) => {
 		const { store, make } = await fixture(t)
 		const hello = (n: number) => turn("Юки, как дела?", n, { isMentioned: true })
@@ -350,5 +368,27 @@ describe("coarse hobby signals", () => {
 		assert.equal(declinesContinuity("не забудь"), false)
 		assert.equal(declinesContinuity("«забудь»"), false)
 		assert.equal(declinesContinuity("я передумала"), true)
+		for (const text of [
+			"забудь",
+			"забудь всё",
+			"забудь это",
+			"забудь обо мне",
+			"забудь мои заметки",
+			"забудь память",
+			"удали из памяти",
+			"сотри из памяти",
+			"забудь про аниме",
+			"юки, забудь про кино, пожалуйста",
+		])
+			assert.equal(declinesContinuity(text), true, text)
+		for (const text of [
+			"забудь про грусть",
+			"забудь, что я грустный",
+			"забудь про это, давай о другом",
+			"забудь про это",
+			"забудь про прошлое",
+			"он написал забудь",
+		])
+			assert.equal(declinesContinuity(text), false, text)
 	})
 })

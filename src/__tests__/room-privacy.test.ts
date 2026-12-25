@@ -475,3 +475,25 @@ it("allows shared memory_search and memory_get strictly on MEMORY.md and memory/
 		)
 	}
 })
+
+it("explains that shared semantic search is unavailable when memory.search.provider is none", async () => {
+	const memCfg = {
+		...config(),
+		memory: { search: { provider: "none" } },
+	} as OpenClawConfig
+	for (const ctx of [room, owner]) {
+		for (const event of [
+			cmd("memory_search", { query: "лапка" }),
+			nested("memory_search", { query: "лапка" }),
+		]) {
+			const result = await guardRoomPrivacy(event, ctx, memCfg)
+			assert.equal(result?.block, true, JSON.stringify(ctx))
+			const reason = result && "blockReason" in result ? result.blockReason : ""
+			assert.match(reason, /ключевым словам|файл/iu)
+			assert.match(reason, /не доказывает|не считай/iu)
+			assert.doesNotMatch(reason, /семантический поиск работает/iu)
+		}
+	}
+	const allowed = await guardRoomPrivacy(cmd("memory_search", { query: "лапка" }), room, config())
+	assert.ok(allowed && "params" in allowed)
+})

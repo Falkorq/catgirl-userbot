@@ -78,6 +78,25 @@ const safeTools = new Set([
 ])
 const roomSession =
 	/^agent:userbot:telegram-userbot:(?:([a-z0-9_-]+):)?(group|direct|user):(-?[1-9]\d*)(?::thread:\d+)?$/u
+function memorySearchBlockedReason(cfg: OpenClawConfig) {
+	const entries = (cfg.agents as { entries?: Record<string, unknown> } | undefined)?.entries
+	const userbot = entries?.userbot as { memory?: { search?: { provider?: unknown } } } | undefined
+	const provider = userbot?.memory?.search?.provider ?? cfg.memory?.search?.provider
+	if (typeof provider !== "string" || provider.trim().toLowerCase() !== "none") return
+	return "Семантический общий поиск недоступен (provider: none). Общая память может искаться только по ключевым словам или файлам; пустая выдача не доказывает, что память пуста. Не называй такой поиск семантическим и не утверждай, что он работает."
+}
+function isMemorySearchTool(event: { toolName: string; params: Args }) {
+	const raw =
+		event.toolName === "dispatch_action" && typeof event.params.id === "string"
+			? event.params.id
+			: event.toolName
+	return (
+		raw
+			.replace(/^openclaw:core:/u, "")
+			.replace(/^openclaw:(?:plugin:)?telegram-userbot:telegram_userbot$/u, "telegram_userbot") ===
+		"memory_search"
+	)
+}
 export function userbotRoom(key?: string) {
 	const m = roomSession.exec(key ?? "")
 	if (!m || (m[2] === "group") !== m[3].startsWith("-")) return
@@ -121,6 +140,8 @@ export async function guardRoomPrivacy(
 		live?.chatOnly
 	)
 		return blocked()
+	const memoryBlocked = isMemorySearchTool(event) ? memorySearchBlockedReason(cfg) : undefined
+	if (memoryBlocked) return { block: true as const, blockReason: memoryBlocked }
 	if (session && !session.group && (sender ?? live?.senderId) === chat) {
 		const base = cfg.channels?.[channel]
 		if (record(base)) {

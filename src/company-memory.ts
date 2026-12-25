@@ -2,10 +2,11 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { PriorityRole } from "./config.js"
+import { memoryForgetRequest } from "./continuity.js"
 import { safeMemoryDetail, socialMemoryCommand } from "./social-memory.js"
 
 const DAY = 86_400_000
-const labels = { owner: "владелец", reviewer: "Куратор", moderator: "Модератор" } as const
+const labels = { owner: "Юи", reviewer: "Петя", moderator: "модератор" } as const
 const giftSubject =
 	/(?<!\p{L})(?:подар(?:ок|к\p{L}*|и\p{L}*)|дарил\p{L}*|гифт\p{L}*|нфт|nft|лапк\p{L}*|поблагодар\p{L}*|благодарил\p{L}*)(?!\p{L})/iu
 const eventQuery = /помнишь|вспомни|напомни|забыла|раньше|в прошлый раз|вместе|доводилось|памят/iu
@@ -144,12 +145,15 @@ function allowed(e: CompanyEvent, q: Query) {
 		: !!q.role && e.audience.includes(q.role)
 }
 
+const genericGiftWord =
+	/^(?:подар\p{L}*|гифт\p{L}*|нфт|nft|дарил\p{L}*|дарила|дарили|дарило|дарить|дарю|дарит|даришь|дарят|даря)$/u
 function words(s: string) {
 	return (
 		normalize(s)
 			.match(/[\p{L}\d]{4,}/gu)
 			?.filter(
 				(x) =>
+					!genericGiftWord.test(x) &&
 					!/^(?:помнишь|когда|знаешь|какой|почему|какая|тебе|тебя|меня|тогда|сегодня|говорила|раньше|пожалуйста|такой|очень|наши|наша|вместе|твоей)$/u.test(
 						x,
 					),
@@ -167,12 +171,9 @@ function matches(e: CompanyEvent, query: string) {
 // those as one event when the giver and a meaningful object word agree. This
 // prevents a correct recall from becoming ambiguous while preserving two
 // genuinely different gifts from the same person.
-const genericGiftWords = new Set(["подар", "гифт", "нфт", "nft"])
 function giftObjectWords(detail: string) {
 	return words(detail).filter(
-		(word) =>
-			!genericGiftWords.has(word) &&
-			!/^(?:розов|красн|черн|белы|сере[бв]|золот|синю|сини|красив)/u.test(word),
+		(word) => !/^(?:розов|красн|черн|белы|сере[бв]|золот|синю|сини|красив)/u.test(word),
 	)
 }
 function equivalentGift(a: CompanyEvent, b: CompanyEvent) {
@@ -203,17 +204,57 @@ function uniqueEvents(events: readonly CompanyEvent[]) {
 // A memory of a different gift is not evidence that the one asked about never existed.
 function specificGift(text: string) {
 	const target =
-		/(?:^| )(?:по)?дарил[аи]? (?:тебе |юки )?(?:вот |эту |эти |этот |то[тй] |ту )*([\p{L}\d-]{3,})/u.exec(
+		/(?:^| )(?:по)?дарил[аи]? (?:тебе |юки )?(?:(?:вот|эту|эти|этот|то[тй]|ту|такую|такой|такое|свою|свой|нфт|nft|розов\p{L}*|красн\p{L}*|син\p{L}*|зелен\p{L}*|черн\p{L}*|бел\p{L}*|золот\p{L}*|серебр\p{L}*|сер[её]бр\p{L}*|красив\p{L}*|маленьк\p{L}*|больш\p{L}*)\s+)*([\p{L}\d-]{3,})/u.exec(
 			text,
 		)?.[1]
 	if (
 		!target ||
-		/^(?:подар\p{L}*|гифт\p{L}*|нфт|nft|куратор|вчера|сегодня|тогда|что|кто|тебе|это|тот|она|его|мне|ему|они|что-то|или|даже|вообще|уже|что-нибудь|помнишь|раньше|когда|ведь|был[ао]?)$/u.test(
+		/^(?:подар\p{L}*|дар\p{L}*|гифт\p{L}*|нфт|nft|куратор|вчера|сегодня|тогда|что|кто|тебе|это|тот|она|его|мне|ему|они|что-то|или|даже|вообще|уже|что-нибудь|помнишь|раньше|когда|ведь|был[ао]?)$/u.test(
 			target,
 		)
 	)
 		return
 	return target
+}
+function giftTargetWords(s: string) {
+	return (
+		normalize(s)
+			.match(/[\p{L}\d]{3,}/gu)
+			?.filter(
+				(x) =>
+					!genericGiftWord.test(x) &&
+					!/^(?:кто|что|тебе|тебя|мне|меня|этот|это|тот|она|они|его|ее|уже|или|даже|вообще|ведь|для|при|над|под|без|про|через|был|была|были|есть|нет|мой|моя|твой|твоя)$/u.test(
+						x,
+					),
+			)
+			.map((w) => w.slice(0, Math.max(3, w.length - 2))) ?? []
+	)
+}
+function giftMatchesTarget(detail: string, target: string) {
+	const wanted = normalize(target)
+	if (!wanted) return false
+	if (normalize(detail).includes(wanted)) return true
+	const targetWords = giftTargetWords(wanted)
+	if (!targetWords.length) return false
+	const detailWords = giftTargetWords(detail)
+	return targetWords.some((t) => detailWords.some((w) => w.startsWith(t) || t.startsWith(w)))
+}
+function genericGiftQuestion(s: string) {
+	const tail = s
+		.replace(/^(?:а |ну |так )?/u, "")
+		.replace(
+			/^(?:кто (?:же |это )?тебе (?:[\p{L}\d-]+ ){0,3}(?:по)?дарил[аи]?|кто (?:же |это )?(?:по)?дарил[аи]? тебе|от кого(?: у тебя)?)(?: |$)/u,
+			"",
+		)
+		.trim()
+	if (!tail) return true
+	return tail
+		.split(/\s+/u)
+		.every((w) =>
+			/^(?:этот|это|тот|такой|такая|такое|вот|нфт|nft|подар\p{L}*|гифт\p{L}*|[a-zа-яё\d-]*(?:подарок|подарки|подарка|гифт|нфт|nft)[a-zа-яё\d-]*)$/u.test(
+				w,
+			),
+		)
 }
 
 // Missing records are inconclusive. Do not turn them into a categorical denial.
@@ -236,7 +277,7 @@ export function qualifyUnknownGift(question: string, answer: string) {
 	return answer
 }
 export const companyGuidance =
-	"События самой Юки разрешены для этого чата. Если раньше ты ошиблась, исправься. Проверь, о том ли предмете вопрос. При авторСейчасДаритель=true к дарителю можно обратиться на ты. При false это другой человек, даже при совпадении имени. В обычном вопросе просто назови дарителя, без противопоставления собеседнику и поучений. Не отправляй новую благодарность. Не суди по именам на скрине."
+	"События самой Юки разрешены для этого чата. Если раньше ты ошиблась, исправься. Проверь, о том ли предмете вопрос. При авторСейчасДаритель=true к дарителю можно обратиться на ты. При false это другой человек, даже при совпадении имени. В обычном вопросе просто назови дарителя, без противопоставления собеседнику и поучений. Не отправляй новую благодарность. Не суди по именам на скрине. Общий поиск может работать только по ключевым словам или файлам, а не семантически; его пустая выдача не доказывает, что событий не было."
 
 export function companyRequest(text: string) {
 	const line = normalize(text)
@@ -359,7 +400,8 @@ export async function openCompanyMemory(options: Options) {
 							(eventQuery.test(text) && matches(e, context))
 						)
 					if (e.kind === "gift") {
-						if (target && !matches(e, text) && !normalize(e.detail).includes(target)) return false
+						if (target && giftTargetWords(target).length && !giftMatchesTarget(e.detail, target))
+							return false
 						return (
 							giftSubject.test(context) ||
 							(eventQuery.test(text) && matches(e, context)) ||
@@ -416,18 +458,10 @@ export async function openCompanyMemory(options: Options) {
 		const matched = gifts.filter((e) => matches(e, subject))
 		const options = matched.length ? matched : gifts
 		if (options.length !== 1 || !options[0].giver || !giftSubject.test(subject)) return
-		if (
-			!matched.length &&
-			!/^(?:а |ну |так )?(?:кто тебе (?:по)?дарил[аи]?|кто (?:по)?дарил[аи]? тебе|от кого (?:у тебя )?(?:этот )?(?:подарок|гифт|нфт|nft))(?: (?:подарок|гифт|нфт|nft))?$/u.test(
-				s,
-			)
-		)
-			return
+		if (!matched.length && !genericGiftQuestion(s)) return
 		const giver = options[0].giver
 		const from =
-			giver === q.role
-				? "тебя"
-				: { reviewer: "куратора", owner: "владельца", moderator: "модератора" }[giver]
+			giver === q.role ? "тебя" : { reviewer: "Пети", owner: "Юи", moderator: "модератора" }[giver]
 		if (claim || /(?:это я|я же|от меня)$/u.test(s))
 			return (giver === q.role ? "да, от " : "неа, от ") + from
 		return `от ${from}`
@@ -581,16 +615,23 @@ export async function openCompanyMemory(options: Options) {
 	}
 	async function withdraw(q: Query, until = now()) {
 		const action = socialMemoryCommand(q.text)
-		if (!q.role || (action !== "forget" && action !== "pause")) return
-		const subject = normalize(q.text)
-			.replace(
-				/^.*?(?:забудь|удали из памяти|сотри из памяти|запоминай|запоминать|сохраняй|сохранять)(?:[ ,]+|$)/u,
-				"",
-			)
-			.replace(/(?:[ ,]*пожалуйста)?[.!?… ]*$/u, "")
-			.replace(/^(?:о|об|про) /u, "")
+		const forget = memoryForgetRequest(q.text)
+		if (!q.role || (action !== "forget" && action !== "pause" && !forget)) return
+		const subject =
+			forget === "all"
+				? ""
+				: forget
+					? normalize(forget.topic)
+					: normalize(q.text)
+							.replace(
+								/^.*?(?:забудь|удали из памяти|сотри из памяти|запоминай|запоминать|сохраняй|сохранять)(?:[ ,]+|$)/u,
+								"",
+							)
+							.replace(/(?:[ ,]*пожалуйста)?[.!?… ]*$/u, "")
+							.replace(/^(?:о|об|про) /u, "")
 		const direct = q.senderId === q.chatId
-		const broad = /^(?:все |все про |все обо )?(?:все|меня|обо мне|мне)?$/u.test(subject)
+		const broad =
+			forget === "all" || /^(?:все |все про |все обо )?(?:все|меня|обо мне|мне)?$/u.test(subject)
 		// Pausing a room must not erase the person's memories in other rooms.
 		// A specific donor withdrawal removes that event from all its audiences.
 		const gifts = rows.filter((e) => e.giver === q.role && allowed(e, q) && e.at <= until)

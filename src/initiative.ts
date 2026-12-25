@@ -135,16 +135,26 @@ export function autonomyAllowed(config: PluginConfig, { chatId, senderId }: Scop
 export function initiativeCommand(text: string): "pause" | "resume" | undefined {
 	const t = text
 		.toLowerCase()
+		.replace(/\s+/gu, " ")
 		.trim()
-		.replace(/^юки[ ,!]+/u, "")
-		.replace(/[.! ]+$/u, "")
+		.replace(/^(?:юки|yuki)[ ,!]+/u, "")
+		.replace(/^(?:пожалуйста[ ,]+)/u, "")
+		.replace(/(?:[ ,]+пожалуйста)?[.!?… ]*$/u, "")
+	const place =
+		"(?: (?:в|во) (?:этом|этой) (?:чате|группе)| (?:в|во) (?:этот|эту) (?:чат|группу)| (?:здесь|тут))?"
 	if (
-		/^(?:не пиши (?:мне )?(?:больше )?первой|не начинай (?:со мной )?разговор|отключи инициативу(?: в этом чате)?)$/u.test(
-			t,
-		)
+		new RegExp(
+			`^(?:не пиши(?: (?:мне )?(?:больше )?(?:первой|первая))|не начинай(?: (?:больше )?(?:со мной )?разговор)|(?:хватит|перестань(?:те)?)(?: (?:мне )?)?(?:больше )?писать(?: (?:мне )?)?(?:больше )?(?:первой|первая)|отключи инициативу)${place}$`,
+			"u",
+		).test(t)
 	)
 		return "pause"
-	if (/^(?:можешь (?:снова )?писать (?:мне )?первой|включи инициативу(?: в этом чате)?)$/u.test(t))
+	if (
+		new RegExp(
+			`^(?:можешь (?:снова |опять )?писать (?:мне )?(?:первой|первая)|включи инициативу)${place}$`,
+			"u",
+		).test(t)
+	)
 		return "resume"
 	return
 }
@@ -360,7 +370,7 @@ export async function openAutonomy(o: Options) {
 						(n) =>
 							(n.kind === "plan" &&
 								at - n.at >= 4 * hour &&
-								at - n.at < 7 * day &&
+								at - n.at < 48 * hour &&
 								(!group || n.messageId)) ||
 							(n.kind === "joke" && at - n.at > day && (!group || n.messageId)) ||
 							n.kind === "preference" ||

@@ -39,6 +39,43 @@ export function hobbyTopic(text: string): HobbyTopic | undefined {
 	if (hits.length === 1) return hits[0]
 }
 
+export type MemoryForget = "all" | { topic: string; memory: boolean }
+const forgetMemoryTopic =
+	/^(?:план|аниме|анимэ|кино|фильм|сериал|игр|манг|книг|музык|рисов|программиров)/u
+const forgetMemoryObject =
+	/^(?:вс[её](?:\s+(?:это|обо мне|про меня|заметк\p{L}*|памят\p{L}*))?|это(?:\s+вс[её])?|(?:обо мне|про меня)(?:\s+вс[её])?|меня|(?:все\s+|всю\s+)?мо[июе]\s+(?:заметк\p{L}*|памят\p{L}*)|(?:все\s+|всю\s+|мои\s+|мою\s+)?(?:заметк\p{L}*|памят\p{L}*))$/u
+
+/** Shared parser for explicit memory-forgetting commands. Ordinary phrases
+ * such as «забудь про грусть» or «забудь, что я грустный» are not commands. */
+export function memoryForgetRequest(text: string): MemoryForget | undefined {
+	const t = norm(text)
+		.replace(/^(?:(?:юки|yuki)[\s,!]+)?(?:пожалуйста[, ]+)?/iu, "")
+		.replace(/[.!?…\s]+$/u, "")
+	const match = /^(забудь|удали из памяти|сотри из памяти)(?=$|[\s,])/u.exec(t)
+	if (!match) return
+	const explicit = match[1] !== "забудь"
+	const rest = t
+		.slice(match[0].length)
+		.replace(/^[\s,]+/u, "")
+		.replace(/^пожалуйста[\s,]+/u, "")
+		.replace(/[\s,]+пожалуйста$/u, "")
+		.trim()
+	if (!rest) return "all"
+	// A trailing separate clause («забудь про это, давай о другом») is ordinary talk.
+	if (/[,;]|\s(?:давай|давайте|поговорим|и поговорим)(?=$|[\s,.!?…])/u.test(rest)) return
+	const about = /^(?:про|о|об)\s+(.+)$/u.exec(rest)
+	if (about) {
+		const target = about[1].trim()
+		if (!target || /^(?:это|этом|то|том|вс[её]\s+это|все\s+это)$/u.test(target)) return
+		if (forgetMemoryObject.test(target)) return "all"
+		return { topic: target, memory: forgetMemoryTopic.test(target) }
+	}
+	if (forgetMemoryObject.test(rest)) return "all"
+	if (forgetMemoryTopic.test(rest)) return { topic: rest, memory: true }
+	if (explicit) return { topic: rest, memory: true }
+	return
+}
+
 const optOut = (text: string) => {
 	const t = norm(text)
 	if (
@@ -57,13 +94,8 @@ const optOut = (text: string) => {
 		)
 	)
 		return true
-	const forgetMatch = /(?:^|[^\p{L}])(?<!не )забудь(?!\p{L})(?:\s+про\s+(\S+))?/u.exec(t)
-	if (!forgetMatch) return false
-	const target = forgetMatch[1]
-	if (!target) return true
-	return /^(?:эт[оу]|вс[её]|меня|мо[июе]|план|аниме|кино|игр|манг|книг|музык|рисов|программиров)/u.test(
-		target,
-	)
+	const forget = memoryForgetRequest(text)
+	return !!forget && (forget === "all" || forget.memory)
 }
 export function declinesContinuity(text: string): boolean {
 	if (quotedOrCommand(text)) return false

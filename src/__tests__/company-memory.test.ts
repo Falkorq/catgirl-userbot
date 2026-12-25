@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { it, type TestContext } from "node:test"
 import {
+	companyGuidance,
 	companyMemoryPath,
 	companyRequest,
 	DEFAULT_COMPANY_MEMORY,
@@ -63,7 +64,7 @@ const gift = {
 it("grounds both sides of a gift, including an elliptical reply to a wrong claim", async (t) => {
 	const { book, open } = await fixture(t, [gift])
 	const a = book.hint({ ...group, text: "а тебе кто", parent: "а вот кто тебе лапку подарил" })
-	assert.match(a ?? "", /даритель":"Куратор/)
+	assert.match(a ?? "", /даритель":"Петя/)
 	assert.match(a ?? "", /получатель":"Юки/)
 	assert.match(a ?? "", /уже отправлена/)
 	assert.match(a ?? "", /авторСейчасДаритель":false/)
@@ -116,7 +117,7 @@ it("allows an explicit published fact from the owner only and protects giver cor
 			"",
 		/другой даритель/,
 	)
-	assert.match((await open()).hint({ ...group, text: "гифт" }) ?? "", /Куратор/)
+	assert.match((await open()).hint({ ...group, text: "гифт" }) ?? "", /Петя/)
 	assert.match(
 		(await book.manage({ ...owner, text: "забудь из общей памяти значок" })) ?? "",
 		/убрала/,
@@ -170,7 +171,7 @@ it("loads an explicitly supplied set of shared events when the company memory fi
 		now: () => date,
 		initialEvents: [...sampleEvents],
 	})
-	assert.match(book.hint({ ...group, text: "кто тебе подарил лапку" }) ?? "", /Куратор/u)
+	assert.match(book.hint({ ...group, text: "кто тебе подарил лапку" }) ?? "", /Петя/u)
 	assert.match(book.hint({ ...group, text: "во что мы играли" }) ?? "", /Крокодил/u)
 	await book.flush()
 	assert.match(await readFile(companyMemoryPath(workspaceDir, "seed"), "utf8"), /розовой лапкой/u)
@@ -187,7 +188,7 @@ it("coalesces a short owner confirmation with the seeded gift", async (t) => {
 		initialEvents: [...sampleEvents],
 	})
 	await book.manage({ ...owner, text: "запомни для всех что Куратор подарил тебе розовую лапку" })
-	assert.equal(book.giverAnswer({ ...owner, text: "кто тебе подарил лапку?" }), "от куратора")
+	assert.equal(book.giverAnswer({ ...owner, text: "кто тебе подарил лапку?" }), "от Пети")
 	assert.match(book.hint({ ...group, text: "кто тебе подарил лапку" }) ?? "", /розовую лапку/u)
 })
 
@@ -197,7 +198,7 @@ it("exposes only safe shared events when a chat asks about the common memory", a
 		{ kind: "game", detail: "Крокодил", at: date - 2, audience: [group.chatId] },
 	])
 	assert.match(book.hint({ ...direct, text: "у тебя память пустая?" }) ?? "", /розовая лапка NFT/)
-	assert.match(book.hint({ ...direct, text: "что у нас общего" }) ?? "", /Куратор/)
+	assert.match(book.hint({ ...direct, text: "что у нас общего" }) ?? "", /Петя/)
 	assert.match(
 		book.hint({ ...group, senderId: "27", text: "какая у нас общая память" }) ?? "",
 		/Крокодил/,
@@ -330,13 +331,13 @@ it("answers a unique giver question by role, not by name or an invented older an
 	const { book } = await fixture(t, [gift])
 	const fragment = { text: "а тебе кто", parent: "а, вот кто тебе лапку подарил" }
 	assert.equal(book.giverAnswer({ ...direct, ...fragment }), "от тебя")
-	assert.equal(book.giverAnswer({ ...group, ...fragment }), "от куратора")
+	assert.equal(book.giverAnswer({ ...group, ...fragment }), "от Пети")
 	assert.equal(book.giverAnswer({ ...group, role: "reviewer", ...fragment }), "от тебя")
 	for (const text of [
 		"это я тебе подарил лапку, да?",
 		"помнишь как я подарил тебе розовую лапку",
 	]) {
-		assert.equal(book.giverAnswer({ ...group, text }), "неа, от куратора")
+		assert.equal(book.giverAnswer({ ...group, text }), "неа, от Пети")
 		assert.equal(book.giverAnswer({ ...direct, text }), "да, от тебя")
 	}
 	for (const q of [
@@ -390,4 +391,68 @@ it("does not collapse two different pink gifts from a single giver", async (t) =
 	const answer = book.hint({ ...direct, text: "что я тебе подарил?" })
 	assert.match(answer ?? "", /лапка/)
 	assert.match(answer ?? "", /ленту/)
+})
+
+it("does not attribute an unknown gift to the NFT gift through the generic подарил stem", async (t) => {
+	const seeded = {
+		at: date - 1,
+		kind: "gift",
+		detail: "NFT-подарок с розовой лапкой",
+		giver: "reviewer",
+		thanked: true,
+		audience: "all",
+	}
+	const { book } = await fixture(t, [seeded])
+	for (const text of [
+		"кто тебе подарил машину?",
+		"кто тебе подарил розовую машину?",
+		"кто тебе подарил кота?",
+		"кто тебе подарил телефон?",
+		"кто тебе подарил чехол для телефона?",
+		"от кого у тебя кот?",
+	]) {
+		for (const who of [owner, direct, group]) {
+			assert.equal(book.giverAnswer({ ...who, text }), undefined, `${who.chatId}: ${text}`)
+			assert.equal(book.hint({ ...who, text }), undefined, `${who.chatId}: ${text}`)
+		}
+	}
+	assert.equal(
+		book.giverAnswer({ ...group, text: "а тебе кто", parent: "кто тебе подарил машину?" }),
+		undefined,
+	)
+	for (const text of [
+		"кто тебе подарил лапку?",
+		"кто тебе подарил этот нфт подарок с лапкой?",
+		"кто тебе подарил нфт-подарок?",
+		"кто тебе подарил подарок?",
+		"кто тебе подарил этот подарок?",
+		"кто тебе подарил этот нфт подарок?",
+		"от кого у тебя лапка?",
+	]) {
+		assert.equal(book.giverAnswer({ ...group, text }), "от Пети", text)
+		assert.equal(book.giverAnswer({ ...owner, text }), "от Пети", text)
+	}
+	assert.equal(book.giverAnswer({ ...direct, text: "кто тебе подарил лапку?" }), "от тебя")
+	assert.equal(book.giverAnswer({ ...direct, text: "я тебе подарил лапку?" }), "да, от тебя")
+	assert.equal(book.giverAnswer({ ...group, text: "я тебе подарил лапку?" }), "неа, от Пети")
+	assert.equal(book.giverAnswer({ ...direct, text: "я тебе подарил машину?" }), undefined)
+	assert.equal(book.giverAnswer({ ...group, text: "я тебе подарил машину?" }), undefined)
+})
+
+it("uses the real giver name and honest keyword-only search guidance", async (t) => {
+	const { book } = await fixture(t, [
+		{
+			at: date - 1,
+			kind: "gift",
+			detail: "NFT-подарок с розовой лапкой",
+			giver: "reviewer",
+			thanked: true,
+			audience: "all",
+		},
+	])
+	const hint = book.hint({ ...group, text: "кто тебе подарил лапку?" }) ?? ""
+	assert.match(hint, /даритель":"Петя/u)
+	assert.doesNotMatch(hint, /Куратор|куратор/u)
+	assert.match(companyGuidance, /ключевым словам|файл/iu)
+	assert.doesNotMatch(companyGuidance, /семантический поиск работает/iu)
 })

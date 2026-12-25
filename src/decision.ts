@@ -110,6 +110,9 @@ export function computeGroupDecision(input: GroupDecisionInput): GroupDecision {
 	if (chat.patience < 30) reasons.push("low-patience")
 	if (cooldown > 0) reasons.push("cooldown")
 
+	// A visible reply starts a hard cooldown for smart mode; state drift and
+	// participationChance cannot bypass the documented minimum gap.
+	if (cooldown > 0) return { dispatch: false, score, reasons }
 	if (score < input.threshold) return { dispatch: false, score, reasons }
 	// Topic OR question alone now reaches the threshold. participationChance
 	// is the probability of speaking when a turn qualifies; default stays 1.

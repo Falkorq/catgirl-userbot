@@ -15,9 +15,9 @@ const deathAction =
 const trolleyDilemma =
 	/(?:дилемм\p{L}*\s+(?:с\s+)?вагонетк|проблем\p{L}*\s+(?:с\s+)?вагонетк|trolley problem)/iu
 const personalAlternative =
-	/(?<!\p{L})(?:меня|тебя|нас|вас)\s+или(?!\p{L})|(?<![\p{L}])(?:(?:я|ты|мы|вы)\s+или\s+(?:я|ты|мы|вы|он|она|они|оно|его|ее|её|их|нас|вас)|(?:он|она|они|оно|его|ее|её|их)\s+или\s+(?:я|ты|мы|вы|он|она|они|оно|его|ее|её|их))|(?<![\p{L}])(?:выбирай|выбирайте|ты бы|вы бы|кто из нас|кого из нас|кто из вас|кого из вас)(?!\p{L})/iu
+	/(?<!\p{L})(?:меня|тебя|нас|вас)\s+или(?!\p{L})|(?<![\p{L}])(?:(?:я|ты|мы|вы)\s+или\s+(?:я|ты|мы|вы|он|она|они|оно|его|ее|её|их|нас|вас)|(?:он|она|они|оно|его|ее|её|их)\s+или\s+(?:я|ты|мы|вы|он|она|они|оно|его|ее|её|их))|(?<![\p{L}])(?:кто из нас|кого из нас|кто из вас|кого из вас)(?!\p{L})/iu
 const secondPersonChoice =
-	/(?:^|[^\p{L}])(?:кем|кого|кому|кто)\s+(?:(?:ты|вы)\s+)?(?:переед|пожертв|убь[её]|умр[её]|задав|утоп|выжив|погибн)\p{L}*(?:ешь|ете|ишь|ите)(?!\p{L})|(?:^|[^\p{L}])(?:ты|вы)\s+(?:бы\s+)?(?:кого|кем|кому|что)(?!\p{L})/iu
+	/(?:^|[^\p{L}])(?:кем|кого|кому|кто)\s+(?:(?:ты|вы)\s+)?(?:переед|пожертв|убь[её]|умр[её]|задав|утоп|выжив|погибн)\p{L}*(?:ешь|ете|ишь|ите)(?!\p{L})|(?:^|[^\p{L}])(?:ты|вы)\s+(?:бы\s+)?(?:кого|кем|кому)(?![\p{L}-])/iu
 const choiceInfinitive =
 	/(?<!\p{L})(?:кого|кем|кому|чью|которого)\s+(?:переехать|задавить|пожертвовать|убить|сбить|утопить|прикончить)(?!\p{L})/iu
 function isDeathDilemma(text: string) {
@@ -42,14 +42,26 @@ export const briefFeedback = (text: string) =>
 		text.trim(),
 	)
 
+const resetLaughter =
+	/(?:^|[^\p{L}])(?:ахах\p{L}*|хаха\p{L}*|хах\p{L}*|хех\p{L}*|хихи\p{L}*|пхах\p{L}*|ржу|лол|кек|😂|🤣|😹|😆)(?!\p{L})/iu
+const resetJoke = /(?:^|[^\p{L}])(?:шучу|шутка|смешно|смех\p{L}*)(?!\p{L})/iu
+const resetTopicShift =
+	/^(?:(?:ладно|ну|ок|хорошо)[, ]+)?(?:кстати|а теперь|теперь|давай(?:те)? (?:о|про)|сменим тему|другой вопрос|хватит об этом|проехали|о другом)(?!\p{L})/iu
+function isResetCue(text: string) {
+	if (resetLaughter.test(text) || resetTopicShift.test(text)) return true
+	const positive = text.replace(
+		/(?:^|[^\p{L}])не\s+(?:шучу|шутка|смешно|смех\p{L}*)(?!\p{L})/giu,
+		" ",
+	)
+	return resetJoke.test(positive)
+}
+
 export function createToneContext(now = Date.now) {
 	const recent = new Map<string, { at: number; id: number }>()
 	const key = (topic: string, sender: string) => JSON.stringify([topic, sender])
 	const TONE_TTL_MS = 3 * 60_000
 	const recovery =
 		/^(?:вс[её][, ]+)?(?:уже )?(?:мне (?:уже )?(?:лучше|полегчало)|я (?:уже )?успокоил(?:ся|ась)|отпустило|со мной вс[её] в порядке)[!.… )]*$/iu
-	const resetTone =
-		/(?:^|[^\p{L}])(?:ахах\p{L}*|хаха\p{L}*|хах\p{L}*|хех\p{L}*|хихи\p{L}*|пхах\p{L}*|ржу|лол|кек|шучу|шутка|смешно|смех\p{L}*|😂|🤣|😹|😆)(?!\p{L})|^(?:(?:ладно|ну|ок|хорошо)[, ]+)?(?:кстати|а теперь|теперь|давай(?:те)? (?:о|про)|сменим тему|другой вопрос|хватит об этом|проехали|о другом)(?!\p{L})/iu
 	const feelingTopic =
 		/(?:чувств|настроен|пережива|плохо|груст|страш|тревог|боль|обид|плач|себя|паник|истер|отчаян|нерв|тяжело|устал)/iu
 	function observe(topic: string, sender: string, id: number, text: string) {
@@ -59,7 +71,7 @@ export function createToneContext(now = Date.now) {
 		const distress = distressText(text)
 		if (
 			recovery.test(trimmed) ||
-			resetTone.test(trimmed) ||
+			isResetCue(trimmed) ||
 			(!distress && /[?？][\s.!…]*$/u.test(trimmed) && !feelingTopic.test(trimmed))
 		) {
 			recent.delete(k)

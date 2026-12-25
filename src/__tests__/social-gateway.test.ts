@@ -82,6 +82,7 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 4000) 
 type RoomPolicy = {
 	declineTasksFrom?: string[]
 	declineBulkTasks?: boolean
+	participationCooldownMs?: number
 	publicationTest?: boolean
 	groupOperations?: boolean
 	warnOnClarificationBy?: "moderator"
@@ -2986,7 +2987,25 @@ it("keeps a bare group forward and side conversation quiet but admits explicit f
 	assert.match(String(turns.at(-1)?.GroupSystemPrompt), /Не придумывай интерфейс/)
 })
 it("keeps two parallel exchanges with identical names separate and drops short focus after forget", async (t) => {
-	const { inbound, turns } = await start(t, ["7"], true, false, 0, undefined, true, false, 0, true)
+	const { inbound, turns } = await start(
+		t,
+		["7"],
+		true,
+		false,
+		0,
+		undefined,
+		true,
+		false,
+		0,
+		true,
+		false,
+		false,
+		false,
+		false,
+		false,
+		false,
+		{ participationCooldownMs: 0 },
+	)
 	await inbound(20, "Юки, помоги выбрать")
 	await inbound(21, "Юки, когда патч")
 	await inbound(20, "синий")

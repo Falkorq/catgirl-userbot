@@ -98,6 +98,40 @@ describe("group decision", () => {
 		assert.ok(result.reasons.includes("cooldown"))
 	})
 
+	it("keeps the smart cooldown as a hard gate under drifted high state and chance", () => {
+		const result = computeGroupDecision({
+			...base,
+			text: "что там по silver palace?",
+			global: { ...base.global, sociability: 100, activity: 100 },
+			chat: {
+				...base.chat,
+				interest: 100,
+				energy: 100,
+				ignoredStreak: 3,
+				lastParticipationAt: new Date(base.now.getTime() - 10_000).toISOString(),
+			},
+			participationChance: 1,
+			random: () => {
+				throw new Error("cooldown must not roll participationChance")
+			},
+		})
+		assert.equal(result.dispatch, false)
+		assert.ok(result.reasons.includes("cooldown"))
+		assert.equal(
+			computeGroupDecision({
+				...base,
+				text: "silver",
+				threshold: 0,
+				chat: {
+					...base.chat,
+					interest: 100,
+					lastParticipationAt: new Date(base.now.getTime() - 1_000).toISOString(),
+				},
+			}).dispatch,
+			false,
+		)
+	})
+
 	it("does not charge a silent model turn or extend a previous cooldown", () => {
 		const lastDispatchAt = new Date(base.now.getTime() - 10_000).toISOString()
 		const earlier = new Date(base.now.getTime() - base.cooldownMs).toISOString()

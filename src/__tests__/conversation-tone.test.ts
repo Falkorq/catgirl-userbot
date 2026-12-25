@@ -124,10 +124,33 @@ it("does not treat a word containing a death-verb stem as a trolley problem", ()
 		"кто из персонажей выжил?",
 		"кто бы выжил в игре престолов?",
 		"кого переедет машина",
+		"ты что, он же умрёт?",
+		"ты что, не смотрел? там все умрут",
+		"ты бы посмотрел сериал, там все умрут",
 	]) {
 		assert.equal(seriousPair(text, ""), false, text)
 		assert.equal(toneGuidance(text, false), undefined, text)
 	}
+})
+
+it("keeps sincere distress when the speaker denies joking", () => {
+	const f = createToneContext(() => 1000)
+	let id = 1
+	for (const text of [
+		"мне плохо, это не шутка",
+		"мне плохо, я не шучу",
+		"мне страшно, мне не смешно",
+	]) {
+		assert.equal(seriousPair(text, ""), true, text)
+		f.observe("chat/3", "7", id, text)
+		assert.equal(f.active("chat/3", "7", id), true, text)
+		id += 1
+	}
+	f.observe("chat/3", "7", id, "мне плохо")
+	assert.equal(f.active("chat/3", "7", id), true)
+	id += 1
+	f.observe("chat/3", "7", id, "мне плохо, я не шучу")
+	assert.equal(f.active("chat/3", "7", id), true)
 })
 
 it("does not keep a grief pause for laughter idioms, while real distress still counts", () => {

@@ -4,7 +4,12 @@ import { describe, it } from "node:test"
 import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime"
 import { Api } from "telegram"
 
-import { buildInboundMediaFacts, extractInboundMedia, mediaFactInput } from "../media.js"
+import {
+	buildInboundMediaFacts,
+	extractInboundMedia,
+	mediaFactInput,
+	splitTextForTelegram,
+} from "../media.js"
 
 describe("inbound media extraction", () => {
 	it("maps photos to image facts with a real content type and extension", () => {
@@ -145,5 +150,87 @@ describe("inbound media facts", () => {
 		assert.equal(context.media?.[0]?.kind, "image")
 		assert.equal(context.media?.[0]?.contentType, "image/jpeg")
 		assert.notEqual(context.MediaType, "photo")
+	})
+})
+
+describe("splitTextForTelegram", () => {
+	const fenceCount = (chunk: string): number =>
+		chunk.split("\n").filter((line) => line.trim().startsWith("```")).length
+
+	it("leaves short text, short code blocks and CRLF normalization unchanged", () => {
+		assert.deepEqual(splitTextForTelegram("привет"), ["привет"])
+		assert.deepEqual(splitTextForTelegram("```js\nconst a = 1\n```"), ["```js\nconst a = 1\n```"])
+		assert.deepEqual(splitTextForTelegram("a\r\nb"), ["a\nb"])
+		assert.deepEqual(splitTextForTelegram(""), [])
+	})
+
+	it("prefers line and space boundaries outside fences", () => {
+		const text = `${"a".repeat(60)} ${"b".repeat(60)}`
+		assert.deepEqual(splitTextForTelegram(text, 80), ["a".repeat(60), "b".repeat(60)])
+	})
+
+	it("closes and reopens a language-tagged fence across chunks", () => {
+		const lines = Array.from({ length: 40 }, (_, index) => `const value${index} = ${index}`)
+		const text = `\`\`\`ts\n${lines.join("\n")}\n\`\`\``
+		const limit = 120
+		const chunks = splitTextForTelegram(text, limit)
+		assert.ok(chunks.length > 2)
+		for (const chunk of chunks) {
+			assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}`)
+			assert.equal(fenceCount(chunk) % 2, 0, chunk)
+		}
+		for (const chunk of chunks.slice(1)) assert.ok(chunk.startsWith("```ts\n"), chunk)
+		for (const chunk of chunks.slice(0, -1)) assert.ok(chunk.endsWith("\n```"), chunk)
+		const bodies = chunks.map((chunk) => {
+			const withoutOpen = chunk.startsWith("```ts\n") ? chunk.slice("```ts\n".length) : chunk
+			const close = withoutOpen.lastIndexOf("\n```")
+			assert.ok(close >= 0, chunk)
+			return withoutOpen.slice(0, close)
+		})
+		assert.deepEqual(bodies.join("\n").split("\n"), lines)
+	})
+
+	it("keeps fences balanced when a fenced block starts mid-message", () => {
+		const intro = "Вот пример кода, который не помещается в одно сообщение:"
+		const outro = "Готово."
+		const lines = Array.from({ length: 25 }, (_, index) => `print("строка ${index}")`)
+		const text = `${intro}\n\n\`\`\`python\n${lines.join("\n")}\n\`\`\`\n${outro}`
+		const limit = 160
+		const chunks = splitTextForTelegram(text, limit)
+		assert.ok(chunks.length >= 2)
+		for (const chunk of chunks) {
+			assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}`)
+			assert.equal(fenceCount(chunk) % 2, 0, chunk)
+		}
+		assert.ok(chunks[0]?.startsWith(intro))
+		assert.ok(chunks.slice(1).some((chunk) => chunk.startsWith("```python\n")))
+		assert.ok(chunks.at(-1)?.includes(outro))
+		const combined = chunks.join("\n")
+		let cursor = -1
+		for (const line of lines) {
+			const at = combined.indexOf(line, cursor + 1)
+			assert.ok(at > cursor, line)
+			cursor = at
+		}
+	})
+
+	it("hard-splits a single long code line without losing characters", () => {
+		const line = "x".repeat(300)
+		const text = `\`\`\`js\n${line}\n\`\`\``
+		const limit = 100
+		const chunks = splitTextForTelegram(text, limit)
+		assert.ok(chunks.length >= 3)
+		const parts: string[] = []
+		for (const [index, chunk] of chunks.entries()) {
+			assert.ok(chunk.length <= limit, `chunk exceeds limit: ${chunk.length}`)
+			assert.equal(fenceCount(chunk), 2, chunk)
+			if (index > 0) assert.ok(chunk.startsWith("```js\n"), chunk)
+			assert.ok(chunk.endsWith("\n```"), chunk)
+			const withoutOpen = chunk.startsWith("```js\n") ? chunk.slice("```js\n".length) : chunk
+			const close = withoutOpen.lastIndexOf("\n```")
+			assert.ok(close >= 0, chunk)
+			parts.push(withoutOpen.slice(0, close))
+		}
+		assert.equal(parts.join(""), line)
 	})
 })

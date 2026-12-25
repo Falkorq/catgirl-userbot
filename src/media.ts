@@ -315,23 +315,159 @@ function findBreak(text: string, limit: number): number {
 	return limit
 }
 
+interface FenceBlock {
+	start: number
+	bodyStart: number
+	lang: string
+	closeStart: number | null
+	end: number
+}
+
+function scanFenceBlocks(text: string): FenceBlock[] {
+	const blocks: FenceBlock[] = []
+	let open: { start: number; bodyStart: number; lang: string } | null = null
+	let pos = 0
+	while (pos <= text.length) {
+		const newline = text.indexOf("\n", pos)
+		const lineEnd = newline === -1 ? text.length : newline
+		const line = text.slice(pos, lineEnd)
+		if (open) {
+			if (/^[ \t]*```[ \t]*$/.test(line)) {
+				blocks.push({ ...open, closeStart: pos, end: lineEnd })
+				open = null
+			}
+		} else {
+			const match = /^[ \t]*```([^`]*)$/.exec(line)
+			if (match && newline !== -1) {
+				open = {
+					start: pos,
+					bodyStart: lineEnd + 1,
+					lang: match[1].trim(),
+				}
+			}
+		}
+		if (newline === -1) break
+		pos = newline + 1
+	}
+	if (open) blocks.push({ ...open, closeStart: null, end: text.length })
+	return blocks
+}
+
+function fenceAt(blocks: FenceBlock[], position: number): FenceBlock | null {
+	for (const block of blocks) {
+		if (position <= block.start) return null
+		if (position < block.end) return block
+	}
+	return null
+}
+
+function adjustedBreak(text: string, limit: number): number {
+	let end = findBreak(text, limit)
+	if (end > 0 && end < text.length) {
+		const code = text.charCodeAt(end - 1)
+		if (code >= 0xd800 && code <= 0xdbff) {
+			end -= 1
+			if (end === 0) end = Math.min(text.length, 2)
+		}
+	}
+	return Math.max(1, end)
+}
+
 /** Splits long text into Telegram-safe message chunks. */
 export function splitTextForTelegram(text: string, limit = TELEGRAM_TEXT_LIMIT): string[] {
 	const normalized = text.replace(/\r\n/g, "\n")
 	if (!normalized) return []
+	const blocks = scanFenceBlocks(normalized)
 	const chunks: string[] = []
 	let remaining = normalized
-	while (remaining.length > limit) {
-		let end = findBreak(remaining, limit)
-		if (end < remaining.length && end > 0) {
-			const code = remaining.charCodeAt(end - 1)
-			if (code >= 0xd800 && code <= 0xdbff) end -= 1
-		}
-		const chunk = remaining.slice(0, end).trimEnd()
+	let remainingStart = 0
+	let pending: { lang: string } | null = null
+
+	const prefixFor = (): string => (pending ? `\`\`\`${pending.lang}\n` : "")
+	const pushPlain = (end: number): void => {
+		const chunk = (prefixFor() + remaining.slice(0, end)).trimEnd()
 		if (chunk) chunks.push(chunk)
-		remaining = remaining.slice(end).trimStart()
+		const nextStart = remainingStart + end
+		const rest = remaining.slice(end)
+		const trimmed = rest.trimStart()
+		let skipped = rest.length - trimmed.length
+		const fence = blocks.find(
+			(block) => block.start >= nextStart && block.start < nextStart + skipped,
+		)
+		if (fence) skipped = fence.start - nextStart
+		remainingStart = nextStart + skipped
+		remaining = rest.slice(skipped)
+		pending = null
 	}
-	if (remaining.trim()) chunks.push(remaining)
+	const pushFenced = (end: number, lang: string): void => {
+		const content = remaining.slice(0, end)
+		const close = content.endsWith("\n") ? "```" : "\n```"
+		chunks.push(`${prefixFor()}${content}${close}`)
+		remaining = remaining.slice(end)
+		remainingStart += end
+		pending = { lang }
+	}
+
+	while (remaining.length > 0) {
+		const prefix = prefixFor()
+		if (prefix.length + remaining.length <= limit) {
+			const chunk = prefix + remaining
+			if (chunk.trim()) chunks.push(chunk)
+			break
+		}
+		const maxContent = Math.max(1, limit - prefix.length)
+		let end = adjustedBreak(remaining, maxContent)
+		let block = fenceAt(blocks, remainingStart + end)
+		if (!block) {
+			pushPlain(end)
+			continue
+		}
+		// Reserve room for the synthetic closing fence inside the code block.
+		const reserved = maxContent - 4
+		if (reserved > 0) {
+			const candidate = adjustedBreak(remaining, reserved)
+			const candidateBlock = fenceAt(blocks, remainingStart + candidate)
+			if (!candidateBlock) {
+				pushPlain(candidate)
+				continue
+			}
+			end = candidate
+			block = candidateBlock
+		}
+		// Never cut the opening fence line itself.
+		if (remainingStart + end < block.bodyStart && block.start >= remainingStart) {
+			if (block.start > remainingStart) {
+				pushPlain(block.start - remainingStart)
+				continue
+			}
+			const openingEnd = Math.min(remaining.length, block.bodyStart - remainingStart)
+			if (openingEnd > end) {
+				end = openingEnd
+				block = fenceAt(blocks, remainingStart + end)
+				if (!block) {
+					pushPlain(end)
+					continue
+				}
+			}
+		}
+		// Never cut the original closing fence line either.
+		if (
+			block.closeStart !== null &&
+			remainingStart + end > block.closeStart &&
+			remainingStart + end < block.end
+		) {
+			if (block.closeStart > remainingStart) {
+				end = block.closeStart - remainingStart
+			} else {
+				const closingEnd = block.end - remainingStart
+				if (closingEnd > 0 && closingEnd <= maxContent) {
+					pushPlain(closingEnd)
+					continue
+				}
+			}
+		}
+		pushFenced(end, block.lang)
+	}
 	return chunks
 }
 

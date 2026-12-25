@@ -171,6 +171,30 @@ export function createPostComments(o: Deps) {
 		retryAt.delete(key)
 		await o.store.deleteRetry(key).catch(() => {})
 	}
+	function persistRetry(
+		key: string,
+		room: string,
+		source: string,
+		originId: number,
+		message: Api.Message,
+		album: string | undefined,
+		attempts: number,
+		nextAt: number,
+	): Promise<void> {
+		return o.store
+			.saveRetry({
+				key,
+				room,
+				source,
+				originId,
+				messageId: message.id,
+				messageDate: Math.floor(Number(message.date)),
+				...(album !== undefined ? { album } : {}),
+				attempts,
+				nextAt,
+			})
+			.catch(() => {})
+	}
 	function accept(m: Api.Message, room: string): Promise<boolean> | undefined {
 		const source = postSource(o.config, room)
 		if (!source) return
@@ -186,6 +210,17 @@ export function createPostComments(o: Deps) {
 		if (active) return active
 		const retry = retryAt.get(key)
 		if (retry && retry.at > now()) return Promise.resolve(false)
+		const intent = retry ?? { at: now(), attempts: 0, message: m, room }
+		if (!retry) {
+			retryAt.set(key, intent)
+			if (retryAt.size > 256) {
+				const oldest = retryAt.keys().next().value
+				if (oldest !== undefined) void clearPersistedRetry(oldest)
+			}
+		}
+		// Persist the pending intent before any wait or cursor commit. With a
+		// validated SQLite store this write happens synchronously inside saveRetry.
+		void persistRetry(key, room, source, origin.id, m, album, intent.attempts, intent.at)
 		const current = () => !o.signal.aborted && freshPost(m, from, now()) && o.allowed(room, source)
 		const work = async () => {
 			if (o.store.has(key)) return true
@@ -240,34 +275,46 @@ export function createPostComments(o: Deps) {
 			.then(work)
 			.catch(() => o.store.has(key))
 			.then(async (done) => {
-				if (!done && !o.signal.aborted) {
-					const attempts = (retry?.attempts ?? 0) + 1
-					if (attempts >= 3) {
-						await clearPersistedRetry(key)
-						o.notify("unavailable")
-						return true
+				if (done) {
+					await clearPersistedRetry(key)
+					return done
+				}
+				if (o.signal.aborted) {
+					// Abort/restart mid-attempt reached no outcome: keep the durable
+					// intent/retry row (and in-memory due entry) for restoration.
+					const held = retryAt.get(key) ?? {
+						at: intent.at,
+						attempts: intent.attempts,
+						message: m,
+						room,
 					}
-					const nextAt = now() + 90000
-					retryAt.set(key, { at: nextAt, attempts, message: m, room })
-					if (retryAt.size > 256) {
-						const oldest = retryAt.keys().next().value
-						if (oldest !== undefined) await clearPersistedRetry(oldest)
-					}
-					await o.store
-						.saveRetry({
-							key,
-							room,
-							source,
-							originId: origin.id,
-							messageId: m.id,
-							messageDate: Math.floor(Number(m.date)),
-							...(album !== undefined ? { album } : {}),
-							attempts,
-							nextAt,
-						})
-						.catch(() => {})
+					retryAt.set(key, held)
+					await persistRetry(
+						key,
+						room,
+						source,
+						origin.id,
+						held.message,
+						album,
+						held.attempts,
+						held.at,
+					)
+					return false
+				}
+				const attempts = intent.attempts + 1
+				if (attempts >= 3) {
+					await clearPersistedRetry(key)
 					o.notify("unavailable")
-				} else await clearPersistedRetry(key)
+					return true
+				}
+				const nextAt = now() + 90000
+				retryAt.set(key, { at: nextAt, attempts, message: m, room })
+				if (retryAt.size > 256) {
+					const oldest = retryAt.keys().next().value
+					if (oldest !== undefined) await clearPersistedRetry(oldest)
+				}
+				await persistRetry(key, room, source, origin.id, m, album, attempts, nextAt)
+				o.notify("unavailable")
 				return done
 			})
 			.finally(() => {

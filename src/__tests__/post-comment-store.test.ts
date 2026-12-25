@@ -178,6 +178,74 @@ it("persists pending comment retries across reopen and deletes them when resolve
 	assert.deepEqual(await (await f.open()).pendingRetries(), [])
 })
 
+it("migrates a legacy retry table that rejected pending-intent attempts=0", async (t) => {
+	const f = await fixture(t)
+	const s = await f.open()
+	await s.saveRetry({
+		key: event,
+		room: "-1002300067",
+		source: "-1003400132",
+		originId: 12345,
+		messageId: 42,
+		messageDate: 1700000000,
+		attempts: 1,
+		nextAt: Date.UTC(2026, 11, 16) + 90_000,
+	})
+	const legacy = new DatabaseSync(f.path)
+	try {
+		const rows = legacy.prepare("SELECT * FROM retries").all() as Array<Record<string, unknown>>
+		legacy.exec("DROP TABLE retries")
+		legacy.exec(`CREATE TABLE retries (
+			digest TEXT PRIMARY KEY CHECK(length(digest)=64 AND digest NOT GLOB '*[^a-f0-9]*'),
+			room TEXT NOT NULL,
+			source TEXT NOT NULL,
+			origin_id INTEGER NOT NULL CHECK(origin_id BETWEEN 1 AND 2147483647),
+			message_id INTEGER NOT NULL CHECK(message_id BETWEEN 1 AND 2147483647),
+			message_date INTEGER NOT NULL CHECK(message_date>=0),
+			album TEXT,
+			attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 10),
+			next_at INTEGER NOT NULL CHECK(next_at>=0),
+			saved_at INTEGER NOT NULL CHECK(saved_at>=0)
+		) STRICT, WITHOUT ROWID`)
+		const insert = legacy.prepare(
+			"INSERT INTO retries (digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+		)
+		for (const row of rows)
+			insert.run(
+				row.digest as string,
+				row.room as string,
+				row.source as string,
+				row.origin_id as number,
+				row.message_id as number,
+				row.message_date as number,
+				row.album as string | null,
+				row.attempts as number,
+				row.next_at as number,
+				row.saved_at as number,
+			)
+	} finally {
+		legacy.close()
+	}
+	const migrated = await f.open()
+	const pending = await migrated.pendingRetries()
+	assert.equal(pending.length, 1)
+	assert.equal(pending[0]?.attempts, 1)
+	assert.equal(
+		await migrated.saveRetry({
+			key: "another-key",
+			room: "-1002300067",
+			source: "-1003400132",
+			originId: 12346,
+			messageId: 43,
+			messageDate: 1700000001,
+			attempts: 0,
+			nextAt: Date.UTC(2026, 11, 16),
+		}),
+		undefined,
+	)
+	assert.equal((await migrated.pendingRetries()).length, 2)
+})
+
 it("does not grant a claim if storage is blocked at startup or lost before committing", async (t) => {
 	const f = await fixture(t)
 	const broken = join(f.dir, "unavailable")

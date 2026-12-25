@@ -17,7 +17,7 @@ const retrySchema = `CREATE TABLE IF NOT EXISTS retries (
 	message_id INTEGER NOT NULL CHECK(message_id BETWEEN 1 AND 2147483647),
 	message_date INTEGER NOT NULL CHECK(message_date>=0),
 	album TEXT,
-	attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 10),
+	attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 10),
 	next_at INTEGER NOT NULL CHECK(next_at>=0),
 	saved_at INTEGER NOT NULL CHECK(saved_at>=0)
 ) STRICT, WITHOUT ROWID`
@@ -25,6 +25,27 @@ const digest = (s: string) => createHash("sha256").update(s).digest("hex")
 const canonicalRoom = /^-100[1-9]\d{0,14}$/u
 const validMessageId = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 0x7fffffff
+
+function ensureRetrySchema(db: DatabaseSync) {
+	const existing = db
+		.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='retries'")
+		.get() as { sql?: unknown } | undefined
+	if (!existing) {
+		db.exec(retrySchema)
+		return
+	}
+	if (typeof existing.sql === "string" && existing.sql.includes("BETWEEN 0 AND 10")) return
+	// Older intermediate ledger allowed only attempts >= 1; migrate so a
+	// pending intent can be stored before its first failed attempt.
+	db.exec("DROP TABLE IF EXISTS retries_legacy")
+	db.exec("ALTER TABLE retries RENAME TO retries_legacy")
+	db.exec(retrySchema)
+	db.exec(`INSERT OR IGNORE INTO retries
+		(digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at)
+		SELECT digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at
+		FROM retries_legacy`)
+	db.exec("DROP TABLE retries_legacy")
+}
 export function postCommentStorePath(workspaceDir: string, accountId: string) {
 	return join(workspaceDir, ".yuki", "telegram", `post-comments-${digest(accountId)}.sqlite`)
 }
@@ -208,7 +229,7 @@ export async function openPostCommentStore(
 					if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
 						throw Error("Invalid post comment ledger")
 					prune(db, at)
-					db.exec(retrySchema)
+					ensureRetrySchema(db)
 					pruneRetries(db, at)
 					return true
 				}, false)
@@ -299,7 +320,7 @@ export async function openPostCommentStore(
 							!Number.isSafeInteger(messageDate) ||
 							messageDate < 0 ||
 							!Number.isSafeInteger(attempts) ||
-							attempts < 1 ||
+							attempts < 0 ||
 							attempts > 10 ||
 							!Number.isSafeInteger(nextAt) ||
 							nextAt < 0 ||
@@ -324,7 +345,7 @@ export async function openPostCommentStore(
 				true,
 			)
 		},
-		async saveRetry(retry) {
+		saveRetry(retry) {
 			if (
 				typeof retry.key !== "string" ||
 				!retry.key.trim() ||
@@ -339,36 +360,46 @@ export async function openPostCommentStore(
 				(retry.album !== undefined &&
 					(typeof retry.album !== "string" || !/^-?[1-9]\d{0,19}$/u.test(retry.album))) ||
 				!Number.isSafeInteger(retry.attempts) ||
-				retry.attempts < 1 ||
+				retry.attempts < 0 ||
 				retry.attempts > 10 ||
 				!Number.isSafeInteger(retry.nextAt) ||
 				retry.nextAt < 0
 			)
-				return
-			if (!(await ensureValid())) return
-			transact((db, at) => {
-				pruneRetries(db, at)
-				db.prepare(
-					`INSERT INTO retries (digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at)
-					 VALUES (?,?,?,?,?,?,?,?,?,?)
-					 ON CONFLICT(digest) DO UPDATE SET
-					   room=excluded.room, source=excluded.source, origin_id=excluded.origin_id,
-					   message_id=excluded.message_id, message_date=excluded.message_date,
-					   album=excluded.album, attempts=excluded.attempts,
-					   next_at=excluded.next_at, saved_at=excluded.saved_at`,
-				).run(
-					digest(retry.key),
-					retry.room,
-					retry.source,
-					retry.originId,
-					retry.messageId,
-					Math.floor(retry.messageDate),
-					retry.album ?? null,
-					retry.attempts,
-					retry.nextAt,
-					at,
-				)
-			}, undefined)
+				return Promise.resolve()
+			const write = () => {
+				transact((db, at) => {
+					pruneRetries(db, at)
+					db.prepare(
+						`INSERT INTO retries (digest, room, source, origin_id, message_id, message_date, album, attempts, next_at, saved_at)
+						 VALUES (?,?,?,?,?,?,?,?,?,?)
+						 ON CONFLICT(digest) DO UPDATE SET
+						   room=excluded.room, source=excluded.source, origin_id=excluded.origin_id,
+						   message_id=excluded.message_id, message_date=excluded.message_date,
+						   album=excluded.album, attempts=excluded.attempts,
+						   next_at=excluded.next_at, saved_at=excluded.saved_at`,
+					).run(
+						digest(retry.key),
+						retry.room,
+						retry.source,
+						retry.originId,
+						retry.messageId,
+						Math.floor(retry.messageDate),
+						retry.album ?? null,
+						retry.attempts,
+						retry.nextAt,
+						at,
+					)
+				}, undefined)
+			}
+			// Writes synchronously for an already validated ledger so callers can
+			// persist a pending intent before a cursor commit or an abort.
+			if (validated && !permanent) {
+				write()
+				return Promise.resolve()
+			}
+			return ensureValid().then((ok) => {
+				if (ok) write()
+			})
 		},
 		async deleteRetry(key) {
 			if (typeof key !== "string" || !key.trim()) return

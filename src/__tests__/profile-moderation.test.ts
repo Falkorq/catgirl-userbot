@@ -10,6 +10,9 @@ import { createSpamCleanup } from "../spam-cleanup.js"
 const start = Date.UTC(2026, 0, 1)
 const chatId = "-1001234567890"
 const linkedId = bigInt(9000000102)
+const rpcError = (code: number, errorMessage: string) =>
+	Object.assign(Error(`${code}: ${errorMessage}`), { code, errorMessage })
+const userNotParticipant = () => rpcError(400, "USER_NOT_PARTICIPANT")
 type Review = Parameters<ReturnType<typeof createProfileModerator>>[0]
 type Patch = Partial<ConstructorParameters<typeof Api.Message>[0]>
 type RPC =
@@ -50,6 +53,8 @@ function fixture(t: TestContext) {
 		admin: false,
 		beforeProfile: async () => {},
 		beforeParticipant: () => {},
+		participantError: undefined as Error | undefined,
+		banError: undefined as Error | undefined,
 		rights: async () => {},
 		onBan: () => {},
 		onDelete: () => {},
@@ -152,8 +157,10 @@ function fixture(t: TestContext) {
 			const id = rpc.participant.userId
 			if (rpc instanceof Api.channels.GetParticipant) {
 				state.beforeParticipant()
+				if (state.participantError) throw state.participantError
 				return { participant: participant(id), users: [new Api.User({ id })] }
 			}
+			if (state.banError) throw state.banError
 			bans.push(rpc)
 			state.onBan()
 			banned.add(String(id))
@@ -313,6 +320,150 @@ it("bans the exact ordinary author, rechecks Telegram and deletes only the verif
 	])
 	assert.deepEqual([...f.current.keys()], [100, 102])
 	assert.deepEqual(f.sources, ["channel"])
+})
+
+it("bans and cleans a marked non-participant commenter when GetParticipant rejects with USER_NOT_PARTICIPANT", async (t) => {
+	const f = fixture(t)
+	f.state.participantError = userNotParticipant()
+	f.state.onBan = () => {
+		f.state.participantError = undefined
+	}
+	const p = f.input()
+	const diagnostics: string[] = []
+	p.diagnose = (code) => diagnostics.push(code)
+	assert.equal(await f.review(p), true)
+	assert.equal(f.bans.length, 1)
+	assert.deepEqual(
+		f.calls.filter((c) => c !== "resolve"),
+		[
+			"users.GetFullUser",
+			"channels.GetChannels",
+			"read",
+			"channels.GetParticipant",
+			"channels.EditBanned",
+			"channels.GetParticipant",
+			"read",
+			"delete",
+			"channels.GetMessages",
+		],
+	)
+	assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]])
+	assert.deepEqual(f.records, [
+		["ban", 101],
+		["delete", 101],
+	])
+	assert.deepEqual(f.sources, ["channel"])
+	assert.deepEqual(diagnostics, ["ban-confirmed"])
+	assert.equal(f.current.has(101), false)
+})
+
+it("deletes a non-participant comment without recording a ban when EditBanned also rejects it", async (t) => {
+	const f = fixture(t)
+	f.state.participantError = userNotParticipant()
+	f.state.banError = userNotParticipant()
+	const p = f.input()
+	const diagnostics: string[] = []
+	p.diagnose = (code) => diagnostics.push(code)
+	assert.equal(await f.review(p), true)
+	assert.deepEqual(f.bans, [])
+	assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]])
+	assert.deepEqual(f.records, [["delete", 101]])
+	assert.deepEqual(f.sources, [])
+	assert.deepEqual([...f.current.keys()], [])
+	assert.equal(diagnostics.includes("ban-confirmed"), false)
+	assert.equal(f.calls.filter((c) => c === "channels.EditBanned").length, 1)
+	assert.equal(await f.review(p), true)
+	assert.equal(f.calls.filter((c) => c === "channels.EditBanned").length, 1)
+	assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]])
+	assert.deepEqual(f.records, [["delete", 101]])
+	const later = f.input(102, "17", { message: "второй спам" })
+	assert.equal(await f.review(later), true)
+	assert.equal(f.calls.filter((c) => c === "channels.EditBanned").length, 2)
+	assert.deepEqual(f.records, [
+		["delete", 101],
+		["delete", 102],
+	])
+})
+
+it("does not repeat an uncertain delete or claim a ban when banning a non-participant was rejected", async (t) => {
+	const f = fixture(t)
+	f.state.participantError = userNotParticipant()
+	f.state.banError = userNotParticipant()
+	f.state.onDelete = () => {
+		throw Error("lost acknowledgement")
+	}
+	const p = f.input()
+	const diagnostics: string[] = []
+	p.diagnose = (code) => diagnostics.push(code)
+	assert.equal(await f.review(p), false)
+	assert.deepEqual(f.bans, [])
+	assert.equal(f.deletes.length, 1)
+	assert.deepEqual(f.records, [])
+	assert.equal(diagnostics.includes("ban-confirmed"), false)
+	const writes = () => f.calls.filter((c) => c === "channels.EditBanned" || c === "delete").length
+	assert.equal(writes(), 2)
+	assert.equal(await f.review(p), false)
+	assert.equal(await f.review(p), false)
+	assert.equal(writes(), 2)
+	assert.equal(f.profiles(), 1)
+})
+
+it("keeps unrelated participant lookup failures for marked comments as failures", async (t) => {
+	for (const [label, error, expected] of [
+		["network", Error("network"), "participant-failed"],
+		["flood", Object.assign(Error("FLOOD_WAIT_10"), { seconds: 10 }), "rate-limit"],
+		["wrong code", rpcError(403, "USER_NOT_PARTICIPANT"), "participant-failed"],
+		["other RPC", rpcError(400, "USER_NOT_FOUND"), "participant-failed"],
+	] as const) {
+		const f = fixture(t)
+		f.state.participantError = error
+		const p = f.input()
+		const diagnostics: string[] = []
+		p.diagnose = (code) => diagnostics.push(code)
+		assert.equal(await f.review(p), false, label)
+		assert.deepEqual(diagnostics, [expected], label)
+		assert.deepEqual(f.bans, [], label)
+		assert.deepEqual(f.deletes, [], label)
+		assert.deepEqual(f.records, [], label)
+		assert.equal(f.calls.includes("channels.EditBanned"), false, label)
+		assert.ok(f.current.has(101), label)
+	}
+})
+
+it("still requires a marked unchanged non-protected comment before non-participant enforcement", async (t) => {
+	{
+		const f = fixture(t)
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.firstName = "Полина"
+		f.state.commonChatsCount = 1
+		f.state.premium = false
+		f.state.participantError = userNotParticipant()
+		assert.equal(await f.review(f.input(101, "17", { message: "Классный постер" })), false)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+		assert.equal(f.calls.includes("channels.GetParticipant"), false)
+		assert.ok(f.current.has(101))
+	}
+	{
+		const f = fixture(t)
+		f.state.participantError = userNotParticipant()
+		const p = f.input()
+		f.current.set(101, f.message(101, "17", { message: "изменено" }))
+		assert.equal(await f.review(p), true)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+		assert.equal(f.calls.includes("channels.EditBanned"), false)
+	}
+	for (const [senderId, selfId, trustedIds] of [
+		["17", "17", ["7"]],
+		["7", "99", ["7", "8", "9"]],
+	] as const) {
+		const f = fixture(t)
+		f.state.participantError = userNotParticipant()
+		const p = { ...f.input(101, senderId), selfId, trustedIds: [...trustedIds] }
+		assert.equal(await f.review(p), false)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+		assert.deepEqual(f.calls, [])
+	}
 })
 
 it("acts once on a confirmed bio or avatar without a linked channel and cleans only that comment", async (t) => {

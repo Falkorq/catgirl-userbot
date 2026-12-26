@@ -49,9 +49,13 @@ type CleanupRequest = {
 	stillAllowed: () => boolean
 	canDelete: () => Promise<void>
 	record: (id: number) => Promise<void>
+	// Set only by profile moderation after EditBanned rejects a verified
+	// non-participant. Allows deleting only this exact reviewed comment without
+	// a ban confirmation, and never records or reports a ban.
+	verifiedNonParticipant?: boolean
 }
 export type CleanupResult = {
-	status: "unverified" | "banned" | "already-handled"
+	status: "unverified" | "banned" | "deleted" | "already-handled"
 	deleted: number
 	failed: boolean
 }
@@ -300,7 +304,8 @@ export function createSpamCleanup(now = Date.now) {
 			return skip
 		if (trigger.attempted) return { status: "already-handled", deleted: 0, failed: false }
 		if (scope && scope.messageId !== p.messageId) return skip
-		let banned = false
+		let authorized = false
+		let unbanned = false
 		let deleted = 0
 		let failed = false
 		try {
@@ -308,26 +313,38 @@ export function createSpamCleanup(now = Date.now) {
 			if (!(peer instanceof Api.InputPeerChannel)) return skip
 			const sender = await resolveHistoryPeer(p.client, p.accountId, p.senderId)
 			if (!(sender instanceof Api.InputPeerUser)) return skip
-			const check = await p.client.invoke(
-				new Api.channels.GetParticipant({ channel: peer, participant: sender }),
-			)
-			const role = check.participant
-			if (
-				!(role instanceof Api.ChannelParticipantBanned) ||
-				!(role.peer instanceof Api.PeerUser) ||
-				String(role.peer.userId) !== p.senderId ||
-				!role.bannedRights?.viewMessages ||
-				(role.bannedRights.untilDate > 0 && role.bannedRights.untilDate * 1000 <= now())
-			)
-				return skip
-			const user = check.users.find((u) => u instanceof Api.User && String(u.id) === p.senderId)
-			if (!(user instanceof Api.User) || user.bot || user.deleted || user.min || user.self)
-				return skip
-			banned = true
-			markBan(p.chatId, p.senderId)
+			if (p.verifiedNonParticipant) {
+				// The caller already verified the marked profile and live comment,
+				// and EditBanned rejected the ban with USER_NOT_PARTICIPANT. There
+				// is no ban to re-verify, so only the exact reviewed comment is
+				// eligible and no ban report is recorded below.
+				authorized = true
+				unbanned = true
+			} else {
+				const check = await p.client.invoke(
+					new Api.channels.GetParticipant({ channel: peer, participant: sender }),
+				)
+				const role = check.participant
+				if (
+					!(role instanceof Api.ChannelParticipantBanned) ||
+					!(role.peer instanceof Api.PeerUser) ||
+					String(role.peer.userId) !== p.senderId ||
+					!role.bannedRights?.viewMessages ||
+					(role.bannedRights.untilDate > 0 && role.bannedRights.untilDate * 1000 <= now())
+				)
+					return skip
+				const user = check.users.find((u) => u instanceof Api.User && String(u.id) === p.senderId)
+				if (!(user instanceof Api.User) || user.bot || user.deleted || user.min || user.self)
+					return skip
+				authorized = true
+				markBan(p.chatId, p.senderId)
+			}
 			await p.canDelete()
 			const targets = active(k, age).filter(
-				(x) => !x.attempted && (!scope || scope.ids.includes(x.id)),
+				(x) =>
+					!x.attempted &&
+					(!scope || scope.ids.includes(x.id)) &&
+					(!unbanned || x.id === p.messageId),
 			)
 			for (let i = 0; i < targets.length; i += MODERATION_MAX_DELETE_IDS) {
 				const batch = targets.slice(i, i + MODERATION_MAX_DELETE_IDS)
@@ -398,18 +415,20 @@ export function createSpamCleanup(now = Date.now) {
 				}
 			}
 		} catch {
-			if (!banned) return skip
+			if (!authorized) return skip
 			failed = true
 		}
-		const prev = reports.get(p.chatId)
-		const same = prev && prev.senderId === p.senderId && now() - prev.at < ttl
-		reports.set(p.chatId, {
-			at: now(),
-			senderId: p.senderId,
-			count: (same ? prev.count : 0) + deleted,
-			failed: failed || !!(same && prev.failed),
-		})
-		return { status: "banned", deleted, failed }
+		if (!unbanned) {
+			const prev = reports.get(p.chatId)
+			const same = prev && prev.senderId === p.senderId && now() - prev.at < ttl
+			reports.set(p.chatId, {
+				at: now(),
+				senderId: p.senderId,
+				count: (same ? prev.count : 0) + deleted,
+				failed: failed || !!(same && prev.failed),
+			})
+		}
+		return { status: unbanned ? "deleted" : "banned", deleted, failed }
 	}
 	return {
 		observe,

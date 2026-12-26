@@ -89,6 +89,7 @@ type RoomPolicy = {
 	silentSelfWarn?: boolean
 	ignoredBotCommands?: string[]
 	banMarkedPersonalChannel?: boolean
+	markedNonParticipant?: boolean
 	markedChannelTitle?: string
 	markedChannelAbout?: string
 	markedAuthorBio?: string
@@ -478,6 +479,11 @@ async function start(
 					if (rpc.channel instanceof Api.Channel)
 						assert.ok(rpc.channel.id.equals(discussion!.peerId.channelId))
 					else assert.equal(rpc.channel, inputChat)
+					if (!inBanList && roomPolicy.markedNonParticipant)
+						throw Object.assign(Error("400: USER_NOT_PARTICIPANT"), {
+							code: 400,
+							errorMessage: "USER_NOT_PARTICIPANT",
+						})
 					checkedBans.push(String(rpc.participant.userId))
 					if (!inBanList || staleOnce) {
 						if (inBanList) staleOnce = false
@@ -1264,6 +1270,27 @@ it("checks a marked personal channel on a regular post comment and bans and remo
 	assert.equal(rows?.has(id), false)
 	assert.equal(rows?.has(70), true)
 	assert.deepEqual(turns, [])
+})
+
+it("bans and removes a marked non-participant channel commenter rejected by GetParticipant", async (t) => {
+	const { push, checkpoint, profileCalls, staffActions, deletions, turns, rows, moderationStore } =
+		await startModeratedDiscussion(t, {
+			banMarkedPersonalChannel: true,
+			markedNonParticipant: true,
+		})
+	const id = await push(17, "мне понравилась рисовка", replyTo(70))
+	await checkpoint(id)
+	assert.deepEqual(profileCalls, ["users.GetFullUser", "channels.GetChannels"])
+	assert.deepEqual(staffActions, ["ban", `delete ${id}`])
+	assert.deepEqual(deletions, [id])
+	assert.equal(rows?.has(id), false)
+	assert.equal(rows?.has(70), true)
+	assert.deepEqual(turns, [])
+	const history = (await moderationStore()).history
+	assert.equal(history[0]?.action, "ban")
+	assert.equal(history[0]?.targetId, "17")
+	assert.equal(history[0]?.actorId, "yuki")
+	assert.equal(history[0]?.reason, "18+ или спам-бот в привязанном канале")
 })
 
 it("skips personal channel checks for ordinary group talk and trusted commenters", async (t) => {

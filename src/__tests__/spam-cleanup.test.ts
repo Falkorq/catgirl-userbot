@@ -51,6 +51,7 @@ function fixture(t: TestContext) {
 		enabled: true,
 		unchanged: false,
 		participant: banned() as Api.TypeChannelParticipant,
+		participantError: undefined as Error | undefined,
 		users: [new Api.User({ id: bigInt(author) })],
 		beforeRead: () => {},
 		onDelete: async (ids: number[]) => {
@@ -88,6 +89,7 @@ function fixture(t: TestContext) {
 			assert.ok(rpc.participant instanceof Api.InputPeerUser)
 			assert.equal(String(rpc.channel.channelId), room.slice(4))
 			assert.equal(String(rpc.participant.userId), author)
+			if (state.participantError) throw state.participantError
 			return { participant: state.participant, users: state.users }
 		},
 		getMessages: async (peer: Api.InputPeerChannel, { ids }: { ids: number[] }) => {
@@ -711,4 +713,45 @@ it("a staff link cannot reopen an uncertain deletion attempt", async (t) => {
 	assert.equal((await book.cleanup(params)).deleted, 0)
 	assert.deepEqual(requests, [[101]])
 	assert.deepEqual(records, [])
+})
+
+it("requires explicit authorization to delete when GetParticipant rejects a non-participant", async (t) => {
+	const { book, observe, state, params, requests, records, rpcCalls } = fixture(t)
+	observe(post(101))
+	state.participantError = Object.assign(Error("400: USER_NOT_PARTICIPANT"), {
+		code: 400,
+		errorMessage: "USER_NOT_PARTICIPANT",
+	})
+	assert.equal((await book.cleanup(params)).status, "unverified")
+	assert.equal(rpcCalls.length, 1)
+	assert.deepEqual([requests, records], [[], []])
+	assert.equal(book.recent(room), undefined)
+})
+
+it("deletes only the exact verified non-participant comment without reporting a ban", async (t) => {
+	const { book, observe, state, params, requests, records, rpcCalls, current } = fixture(t)
+	observe(post(101))
+	observe(post(102, 80))
+	state.participantError = Object.assign(Error("400: USER_NOT_PARTICIPANT"), {
+		code: 400,
+		errorMessage: "USER_NOT_PARTICIPANT",
+	})
+	assert.deepEqual(await book.cleanup({ ...params, verifiedNonParticipant: true }), {
+		status: "deleted",
+		deleted: 1,
+		failed: false,
+	})
+	assert.equal(rpcCalls.length, 0)
+	assert.deepEqual(requests, [[101]])
+	assert.deepEqual(records, [101])
+	assert.equal(book.recent(room), undefined)
+	assert.equal(book.banSeen(room, author, 101), false)
+	assert.equal(book.banSeen(room, author, 102), false)
+	assert.equal(current.has(101), false)
+	assert.equal(current.has(102), true)
+	assert.equal(
+		(await book.cleanup({ ...params, verifiedNonParticipant: true })).status,
+		"already-handled",
+	)
+	assert.deepEqual(requests, [[101]])
 })

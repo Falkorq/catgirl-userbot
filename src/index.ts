@@ -6208,7 +6208,7 @@ export const createGatewayAdapter = (
 							"yuki",
 							senderId,
 							action,
-							action === "delete"
+							action === "delete" && !source
 								? `после бана #${id}`
 								: source === "spam"
 									? "профиль и комментарий похожи на спам-бота"

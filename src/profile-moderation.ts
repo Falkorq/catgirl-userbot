@@ -4,7 +4,7 @@ import { localReplyId } from "./inbound-turns.js"
 import { classifyProtectedTarget } from "./moderation.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
 import { type PersonalChannelSource, readPersonalChannel } from "./personal-channel.js"
-import { type createSpamCleanup, moderationOptIn } from "./spam-cleanup.js"
+import { type CleanupResult, type createSpamCleanup, moderationOptIn } from "./spam-cleanup.js"
 
 export function profilePolicy(cfg: PluginConfig, chat: string, sender: string) {
 	return (
@@ -16,6 +16,25 @@ export function profilePolicy(cfg: PluginConfig, chat: string, sender: string) {
 
 const MAX_ACTIVE_PROFILE_LOOKUPS = 4
 const MAX_WAITING_PROFILE_LOOKUPS = 8
+
+// Only a Telegram RPC error with code 400 and the exact USER_NOT_PARTICIPANT
+// message proves that a channel commenter is outside the discussion group.
+// Network, flood and other RPC failures must keep failing the review.
+function isUserNotParticipant(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) return false
+	const { code, errorMessage, message } = error as {
+		code?: unknown
+		errorMessage?: unknown
+		message?: unknown
+	}
+	if (code !== undefined && code !== 400) return false
+	if (errorMessage !== undefined)
+		return typeof errorMessage === "string" && errorMessage === "USER_NOT_PARTICIPANT"
+	return (
+		typeof message === "string" &&
+		(message === "USER_NOT_PARTICIPANT" || /^400:\s*USER_NOT_PARTICIPANT(?:\s|$)/u.test(message))
+	)
+}
 
 type Review = {
 	client: TelegramClient
@@ -40,14 +59,28 @@ type Review = {
 // Per account. The only retained profile data is a short-lived negative result.
 // No catch-up scan, no model-selected ID and no second attempt at an uncertain write.
 export function createProfileModerator(now = Date.now) {
-	const recent = new Map<string, { until: number; handled: boolean; confirmedId?: number }>()
+	const recent = new Map<
+		string,
+		{ until: number; handled: boolean; confirmedId?: number; onlyForId?: number }
+	>()
 	const busy = new Map<string, Promise<boolean>>()
 	const waiters: Array<() => void> = []
 	let active = 0
 	let resume = 0
-	function remember(key: string, handled: boolean, duration: number, confirmedId?: number) {
+	function remember(
+		key: string,
+		handled: boolean,
+		duration: number,
+		confirmedId?: number,
+		onlyForId?: number,
+	) {
 		recent.delete(key)
-		recent.set(key, { until: now() + duration, handled, confirmedId })
+		recent.set(key, {
+			until: now() + duration,
+			handled,
+			confirmedId,
+			onlyForId,
+		})
 		if (recent.size > 1024) recent.delete(recent.keys().next().value!)
 	}
 	async function acquire() {
@@ -63,7 +96,12 @@ export function createProfileModerator(now = Date.now) {
 		const next = waiters.shift()
 		if (next) next()
 	}
-	async function remove(p: Review, retry: boolean) {
+	async function remove(
+		p: Review,
+		retry: boolean,
+		verifiedNonParticipant = false,
+		source?: PersonalChannelSource,
+	): Promise<CleanupResult | undefined> {
 		const { spam, chatId, senderId, message: m } = p
 		if (
 			!p.allowed() ||
@@ -71,22 +109,28 @@ export function createProfileModerator(now = Date.now) {
 			!spam.linkExact(chatId, senderId, m.id)
 		)
 			return
+		let result: CleanupResult | undefined
 		for (const wait of retry ? [0, 550, 1600] : [0]) {
 			if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
 			if (!p.allowed()) break
-			const result = await spam.cleanup({
+			result = await spam.cleanup({
 				...p,
 				messageId: m.id,
 				stillAllowed: p.allowed,
 				canDelete: p.rights,
-				record: (id) => p.record("delete", id),
+				record: (id) => p.record("delete", id, source),
+				...(verifiedNonParticipant ? { verifiedNonParticipant: true } : {}),
 			})
 			if (result.status !== "unverified") break
 		}
+		return result
 	}
 	async function cachedOutcome(p: Review, key: string): Promise<boolean | undefined> {
 		const cached = recent.get(key)
 		if (!cached || cached.until <= now()) return
+		// A delete-only outcome belongs to that exact comment; another comment
+		// from the same non-participant must still be reviewed on its own.
+		if (cached.onlyForId !== undefined && cached.onlyForId !== p.message.id) return
 		if (
 			cached.confirmedId &&
 			cached.confirmedId !== p.message.id &&
@@ -149,27 +193,34 @@ export function createProfileModerator(now = Date.now) {
 				return true
 			}
 			stage = "participant"
-			const check = await client.invoke(
-				new Api.channels.GetParticipant({ channel: peer, participant: user }),
-			)
-			const member = check.participant
-			const author = check.users.find((u) => String(u.id) === senderId)
-			const isOrdinaryMember =
-				(member instanceof Api.ChannelParticipant && String(member.userId) === senderId) ||
-				(member instanceof Api.ChannelParticipantBanned &&
-					member.peer instanceof Api.PeerUser &&
-					String(member.peer.userId) === senderId &&
-					member.bannedRights?.viewMessages !== true)
-			if (
-				!(author instanceof Api.User) ||
-				author.bot ||
-				author.deleted ||
-				author.self ||
-				author.min ||
-				!isOrdinaryMember
-			) {
-				p.diagnose?.("not-ordinary")
-				return true
+			let check: Api.channels.ChannelParticipant | undefined
+			try {
+				check = await client.invoke(
+					new Api.channels.GetParticipant({ channel: peer, participant: user }),
+				)
+			} catch (error) {
+				if (!isUserNotParticipant(error)) throw error
+			}
+			if (check) {
+				const member = check.participant
+				const author = check.users.find((u) => String(u.id) === senderId)
+				const isOrdinaryMember =
+					(member instanceof Api.ChannelParticipant && String(member.userId) === senderId) ||
+					(member instanceof Api.ChannelParticipantBanned &&
+						member.peer instanceof Api.PeerUser &&
+						String(member.peer.userId) === senderId &&
+						member.bannedRights?.viewMessages !== true)
+				if (
+					!(author instanceof Api.User) ||
+					author.bot ||
+					author.deleted ||
+					author.self ||
+					author.min ||
+					!isOrdinaryMember
+				) {
+					p.diagnose?.("not-ordinary")
+					return true
+				}
 			}
 			if (!valid()) {
 				p.diagnose?.("expired")
@@ -177,13 +228,33 @@ export function createProfileModerator(now = Date.now) {
 			}
 			// The write is bound to the two exact peers checked above.
 			stage = "ban"
-			await client.invoke(
-				new Api.channels.EditBanned({
-					channel: peer,
-					participant: user,
-					bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: 0 }),
-				}),
-			)
+			let rejected = false
+			try {
+				await client.invoke(
+					new Api.channels.EditBanned({
+						channel: peer,
+						participant: user,
+						bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: 0 }),
+					}),
+				)
+			} catch (error) {
+				if (!isUserNotParticipant(error)) throw error
+				rejected = true
+			}
+			if (rejected) {
+				// A non-member cannot be banned, but the marked profile and live
+				// comment are verified. Delete only that comment without recording,
+				// reporting or caching a ban, and do not retry an uncertain write.
+				p.diagnose?.("ban-rejected")
+				stage = "cleanup"
+				const result = await remove(p, false, true, evidence)
+				if (result?.status === "deleted" && result.deleted > 0 && !result.failed) {
+					remember(key, true, 180_000, undefined, m.id)
+					return true
+				}
+				remember(key, false, 30_000)
+				return false
+			}
 			remember(key, true, 180_000, m.id)
 			confirmed = true
 			p.diagnose?.("ban-confirmed")

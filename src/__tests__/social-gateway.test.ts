@@ -90,7 +90,13 @@ type RoomPolicy = {
 	ignoredBotCommands?: string[]
 	banMarkedPersonalChannel?: boolean
 	markedChannelTitle?: string
+	markedChannelAbout?: string
 	markedAuthorBio?: string
+	markedAuthorName?: string
+	markedAuthorLastName?: string
+	markedAuthorCommonChats?: number
+	markedAuthorPremium?: boolean
+	markedNoChannel?: boolean
 	history?: boolean
 	blockedIds?: number[]
 	crocodileAdmins?: number[]
@@ -137,7 +143,13 @@ async function start(
 		? { crocodileEnabled: true, allowCrocodileLeader: true, crocodileBotId: String(bot.id) }
 		: {}
 	const deletions: number[] = []
-	const bannedAuthor = new Api.User({ id: bigInt(17), accessHash: bigInt.one, firstName: "Автор" })
+	const bannedAuthor = new Api.User({
+		id: bigInt(17),
+		accessHash: bigInt.one,
+		firstName: roomPolicy.markedAuthorName ?? "Автор",
+		lastName: roomPolicy.markedAuthorLastName,
+		premium: roomPolicy.markedAuthorPremium ?? false,
+	})
 	const markedChannel = new Api.Channel({
 		id: bigInt(88776655),
 		broadcast: true,
@@ -377,16 +389,16 @@ async function start(
 				return new Api.users.UserFull({
 					fullUser: new Api.UserFull({
 						id: bannedAuthor.id,
-						personalChannelId: markedChannel.id,
+						personalChannelId: roomPolicy.markedNoChannel ? undefined : markedChannel.id,
 						...(roomPolicy.markedAuthorBio !== undefined
 							? { about: roomPolicy.markedAuthorBio }
 							: {}),
 						settings: new Api.PeerSettings({}),
 						notifySettings: new Api.PeerNotifySettings({}),
-						commonChatsCount: 1,
+						commonChatsCount: roomPolicy.markedAuthorCommonChats ?? 1,
 					}),
 					users: [bannedAuthor],
-					chats: [markedChannel],
+					chats: roomPolicy.markedNoChannel ? [] : [markedChannel],
 				})
 			}
 			if (roomPolicy.banMarkedPersonalChannel && rpc instanceof Api.channels.GetChannels) {
@@ -396,6 +408,16 @@ async function start(
 				assert.ok(input instanceof Api.InputChannel && input.channelId.equals(markedChannel.id))
 				assert.ok(input.accessHash.equals(markedChannel.accessHash!))
 				return new Api.messages.Chats({ chats: [markedChannel] })
+			}
+			if (roomPolicy.banMarkedPersonalChannel && rpc instanceof Api.channels.GetFullChannel) {
+				return new Api.messages.ChatFull({
+					fullChat: new Api.ChannelFull({
+						id: markedChannel.id,
+						about: roomPolicy.markedChannelAbout ?? "",
+					} as never),
+					chats: [markedChannel],
+					users: [],
+				})
 			}
 			if (cleanSpamAfterBan && rpc instanceof Api.channels.GetMessages) {
 				assert.equal(rpc.channel, inputChat)
@@ -1289,6 +1311,108 @@ it("removes comments from NSFW and VPN spam-bot channels without a model turn", 
 		assert.equal(history[0]?.targetId, "17", title)
 		assert.equal(history[0]?.actorId, "yuki", title)
 		assert.match(history[0]?.reason ?? "", /привязанного канала|спам-бот/u, title)
+	}
+})
+
+it("removes composite spam-bot comments with or without a benign channel and records the spam-bot reason", async (t) => {
+	for (const scenario of [
+		{
+			label: "no channel",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedNoChannel: true,
+				markedAuthorName: "Элина",
+				markedAuthorLastName: "Мартинова",
+				markedAuthorCommonChats: 0,
+				markedAuthorPremium: false,
+			},
+			text: "Ждать до 2027 года слишком долго.",
+			calls: ["users.GetFullUser"],
+		},
+		{
+			label: "benign linked channel",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Алиса",
+				markedAuthorCommonChats: 0,
+				markedAuthorPremium: false,
+			},
+			text: "Звучит мило",
+			calls: ["users.GetFullUser", "channels.GetChannels"],
+		},
+	] as const) {
+		const {
+			push,
+			checkpoint,
+			profileCalls,
+			staffActions,
+			deletions,
+			turns,
+			rows,
+			moderationStore,
+		} = await startModeratedDiscussion(t, scenario.policy)
+		const id = await push(17, scenario.text, replyTo(70))
+		await checkpoint(id)
+		assert.deepEqual(profileCalls, scenario.calls, scenario.label)
+		assert.deepEqual(staffActions, ["ban", `delete ${id}`], scenario.label)
+		assert.deepEqual(deletions, [id], scenario.label)
+		assert.equal(rows?.has(id), false, scenario.label)
+		assert.deepEqual(turns, [], scenario.label)
+		const history = (await moderationStore()).history
+		assert.equal(history[0]?.action, "ban", scenario.label)
+		assert.equal(history[0]?.targetId, "17", scenario.label)
+		assert.equal(history[0]?.actorId, "yuki", scenario.label)
+		assert.equal(history[0]?.reason, "профиль и комментарий похожи на спам-бота", scenario.label)
+	}
+})
+
+it("keeps normal and high-trust commenters on benign channels out of composite enforcement", async (t) => {
+	for (const scenario of [
+		{
+			label: "premium with many chats",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Nyan канал",
+				markedAuthorBio: "Мой блог об аниме",
+				markedAuthorName: "Элина",
+				markedAuthorCommonChats: 30,
+				markedAuthorPremium: true,
+			},
+			text: "Юки, ждать до 2027 года слишком долго.",
+		},
+		{
+			label: "question from low-trust name",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Элина",
+				markedAuthorCommonChats: 0,
+				markedAuthorPremium: false,
+			},
+			text: "Юки, стоит смотреть?",
+		},
+	] as const) {
+		const {
+			push,
+			checkpoint,
+			profileCalls,
+			staffActions,
+			deletions,
+			turns,
+			rows,
+			moderationStore,
+		} = await startModeratedDiscussion(t, scenario.policy)
+		const id = await push(17, scenario.text, replyTo(70))
+		await checkpoint(id)
+		assert.deepEqual(profileCalls, ["users.GetFullUser", "channels.GetChannels"], scenario.label)
+		assert.deepEqual(staffActions, [], scenario.label)
+		assert.deepEqual(deletions, [], scenario.label)
+		assert.equal(rows?.has(id), true, scenario.label)
+		assert.equal(turns.length, 1, scenario.label)
+		assert.deepEqual((await moderationStore()).history, [], scenario.label)
 	}
 })
 

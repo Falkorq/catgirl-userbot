@@ -65,6 +65,11 @@ function fixture(t: TestContext) {
 		row: m as Api.Message | undefined,
 		allowed: true,
 		about: "порно 18+",
+		firstName: "",
+		lastName: "",
+		username: "",
+		commonChatsCount: 1,
+		premium: false,
 		mode: "full",
 		reads: 0,
 		profile: 0,
@@ -106,11 +111,20 @@ function fixture(t: TestContext) {
 				fullUser: new Api.UserFull({
 					id: fromId.userId,
 					about: state.about,
-					commonChatsCount: 1,
+					commonChatsCount: state.commonChatsCount,
 					settings: new Api.PeerSettings({}),
 					notifySettings: new Api.PeerNotifySettings({}),
 				}),
-				users: [new Api.User({ id: fromId.userId, accessHash: bigInt(101) })],
+				users: [
+					new Api.User({
+						id: fromId.userId,
+						accessHash: bigInt(101),
+						firstName: state.firstName || undefined,
+						lastName: state.lastName || undefined,
+						username: state.username || undefined,
+						premium: state.premium,
+					}),
+				],
 				chats: [],
 			})
 		},
@@ -181,4 +195,23 @@ it("distinguishes no visible marker from a failed lookup", async (t) => {
 	assert.match(await inspect(), /не вижу/u)
 	state.mode = "flood"
 	assert.match(await inspect(), /не получилось проверить/u)
+})
+
+it("reports a composite spam-bot comment as a spam bot rather than 18+ without a sanction", async (t) => {
+	const { inspect, state, m } = fixture(t)
+	state.about = "обычный блог"
+	state.firstName = "Элина"
+	state.lastName = "Мартинова"
+	state.commonChatsCount = 0
+	state.premium = false
+	m.message = "Ждать до 2027 года слишком долго."
+	const result = await inspect()
+	assert.match(result, /спам-бот/u)
+	assert.doesNotMatch(result, /18\+|забан|удалил/u)
+	assert.equal(state.profile, 1)
+	assert.equal(state.reads, 2)
+
+	// A normal reply from the same low-trust profile stays clear.
+	m.message = "Спасибо"
+	assert.match(await inspect(), /не вижу/u)
 })

@@ -2,7 +2,11 @@ import { Api, type TelegramClient } from "telegram"
 import type { createCommentThreadDetector } from "./comment-thread.js"
 import type { LinkedReply } from "./link-receipt.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
-import { type PersonalChannelExtra, readPersonalChannel } from "./personal-channel.js"
+import {
+	type PersonalChannelExtra,
+	type PersonalChannelSource,
+	readPersonalChannel,
+} from "./personal-channel.js"
 
 const complaint =
 	/(?:почему|зачем|чего|почему ты|ты|опять).{0,55}(?:не (?:удаля|бан|убира|чист|проверя)|пропустил|пропуска|игнорир)|(?:проверь|посмотри|глянь).{0,55}(?:реклам|спам|профил|коммент)/iu
@@ -82,7 +86,7 @@ export async function inspectReportedComment(input: {
 			!allowed(author)
 		)
 			return unavailable
-		let source: "bio" | "avatar" | "channel" | undefined
+		let source: PersonalChannelSource | undefined
 		const verdict = await readPersonalChannel(client, accountId, author, {
 			comment: { chatId: ref.chatId, message: m },
 			bio: true,
@@ -93,6 +97,8 @@ export async function inspectReportedComment(input: {
 		})
 		if (!allowed(author) || verdict === "unknown") return unknown
 		if (verdict === "clear") return "сейчас в профиле автора отметки 18+ не вижу"
+		if (source === "spam")
+			return "сейчас профиль и комментарий автора похожи на спам-бота, по ссылке только проверила"
 		const where =
 			source === "bio"
 				? "в описании"

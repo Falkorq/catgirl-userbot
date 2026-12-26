@@ -1,15 +1,17 @@
 import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { peerCache, resolveHistoryPeer } from "./peer-cache.js"
-import { spamBotBio, spamBotChannel } from "./spam-bots.js"
+import { spamBotBio, spamBotChannel, spamBotProfile } from "./spam-bots.js"
 
 type ChannelCheck = "marked" | "clear" | "unknown"
+
+export type PersonalChannelSource = "bio" | "avatar" | "channel" | "spam"
 
 export type PersonalChannelExtra = {
 	comment?: { chatId: string; message: Api.Message }
 	bio?: boolean
 	avatar?: (user: Api.User) => Promise<ChannelCheck>
-	onSource?: (source: "bio" | "avatar" | "channel") => void
+	onSource?: (source: PersonalChannelSource) => void
 }
 
 async function profileUser(
@@ -194,6 +196,51 @@ function broadcast(chat: Api.TypeChat | undefined, id: string): chat is Api.Chan
 	)
 }
 
+// Extra channel details are best-effort: a failure here must never turn a
+// clear profile into unknown or marked, because the channel itself was already
+// verified by GetChannels.
+async function readChannelDetails(
+	client: TelegramClient,
+	channelId: string,
+	linked: bigInt.BigInteger,
+	accessHash: bigInt.BigInteger,
+	postId: unknown,
+): Promise<{ about: string; postText: string }> {
+	let about = ""
+	let postText = ""
+	try {
+		const data = await client.invoke(
+			new Api.channels.GetFullChannel({
+				channel: new Api.InputChannel({ channelId: linked, accessHash }),
+			}),
+		)
+		const fullChat = data?.fullChat
+		if (fullChat instanceof Api.ChannelFull && String(fullChat.id) === channelId)
+			about = typeof fullChat.about === "string" ? fullChat.about : ""
+	} catch {}
+	if (
+		typeof postId === "number" &&
+		Number.isSafeInteger(postId) &&
+		postId > 0 &&
+		postId <= 2_147_483_647
+	) {
+		try {
+			const [post] = await client.getMessages(
+				new Api.InputPeerChannel({ channelId: linked, accessHash }),
+				{ ids: [postId] },
+			)
+			if (
+				post instanceof Api.Message &&
+				post.id === postId &&
+				post.peerId instanceof Api.PeerChannel &&
+				String(post.peerId.channelId) === channelId
+			)
+				postText = typeof post.message === "string" ? post.message : ""
+		} catch {}
+	}
+	return { about, postText }
+}
+
 /** Check only the verified author's profile. Confirm a positive against a second read. */
 export async function readPersonalChannel(
 	client: TelegramClient,
@@ -240,6 +287,10 @@ export async function readPersonalChannel(
 	}
 	const linked = fullUser.personalChannelId
 	let result: ChannelCheck = "clear"
+	let linkedChannel = false
+	let channelTitle = ""
+	let channelAbout = ""
+	let channelPostText = ""
 	if (linked == null) result = fullUser.personalChannelMessage == null ? "clear" : "unknown"
 	else {
 		if (!bigInt.isInstance(linked) || !linked.isPositive()) return "unknown"
@@ -272,8 +323,52 @@ export async function readPersonalChannel(
 				else if (markedTitle(current.title) || spamBotChannel(current.title, fullUser.about)) {
 					extra?.onSource?.("channel")
 					return "marked"
+				} else {
+					linkedChannel = true
+					channelTitle = current.title
+					const details = await readChannelDetails(
+						client,
+						id,
+						linked,
+						accessHash,
+						fullUser.personalChannelMessage,
+					)
+					channelAbout = details.about
+					channelPostText = details.postText
+					const context = [fullUser.about, channelAbout, channelPostText]
+						.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+						.join("\n")
+					if (
+						markedTitle(channelAbout, "bio") ||
+						markedTitle(channelPostText, "bio") ||
+						spamBotChannel(current.title, context)
+					) {
+						extra?.onSource?.("channel")
+						return "marked"
+					}
 				}
 			}
+		}
+	}
+	if (result === "clear" && extra?.comment) {
+		const composite = spamBotProfile({
+			commentText: extra.comment.message.message,
+			firstName: author.firstName,
+			lastName: author.lastName,
+			username: author.username,
+			bio: fullUser.about,
+			channelTitle: linkedChannel ? channelTitle : undefined,
+			channelAbout: linkedChannel ? channelAbout : undefined,
+			channelPostText: linkedChannel ? channelPostText : undefined,
+			commonChatsCount: fullUser.commonChatsCount,
+			premium: author.premium === true,
+			hasPhoto: author.photo instanceof Api.UserProfilePhoto || fullUser.personalPhoto != null,
+			personalPhoto: hasPersonalPhoto(author, fullUser),
+			linkedChannel,
+		})
+		if (composite) {
+			extra.onSource?.("spam")
+			return "marked"
 		}
 	}
 	if (!extra?.avatar) return result

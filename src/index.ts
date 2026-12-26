@@ -6210,11 +6210,13 @@ export const createGatewayAdapter = (
 							action,
 							action === "delete"
 								? `после бана #${id}`
-								: source === "bio"
-									? "18+ или спам в описании профиля"
-									: source === "avatar"
-										? "18+ на аватарке"
-										: "18+ в названии привязанного канала или спам-бот",
+								: source === "spam"
+									? "профиль и комментарий похожи на спам-бота"
+									: source === "bio"
+										? "18+ или спам в описании профиля"
+										: source === "avatar"
+											? "18+ на аватарке"
+											: "18+ в названии привязанного канала или спам-бот",
 						),
 					avatarMarker,
 					diagnose: profileOutcome,

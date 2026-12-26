@@ -3,7 +3,7 @@ import type { PluginConfig } from "./config.js"
 import { localReplyId } from "./inbound-turns.js"
 import { classifyProtectedTarget } from "./moderation.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
-import { readPersonalChannel } from "./personal-channel.js"
+import { type PersonalChannelSource, readPersonalChannel } from "./personal-channel.js"
 import { type createSpamCleanup, moderationOptIn } from "./spam-cleanup.js"
 
 export function profilePolicy(cfg: PluginConfig, chat: string, sender: string) {
@@ -31,7 +31,7 @@ type Review = {
 	record: (
 		action: "ban" | "delete",
 		messageId: number,
-		source?: "bio" | "avatar" | "channel",
+		source?: PersonalChannelSource,
 	) => Promise<void>
 	avatarMarker?: (user: Api.User) => Promise<"marked" | "clear" | "unknown">
 	diagnose?: (code: string) => void
@@ -103,7 +103,7 @@ export function createProfileModerator(now = Date.now) {
 		let stage = "profile"
 		try {
 			if (!valid() || !spam.matches(chatId, senderId, m)) return false
-			let evidence: "bio" | "avatar" | "channel" | undefined
+			let evidence: PersonalChannelSource | undefined
 			const verdict = await readPersonalChannel(client, accountId, senderId, {
 				comment: { chatId, message: m },
 				bio: true,

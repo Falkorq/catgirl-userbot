@@ -15,6 +15,7 @@ type Patch = Partial<ConstructorParameters<typeof Api.Message>[0]>
 type RPC =
 	| Api.users.GetFullUser
 	| Api.channels.GetChannels
+	| Api.channels.GetFullChannel
 	| Api.channels.GetParticipant
 	| Api.channels.EditBanned
 	| Api.channels.GetMessages
@@ -35,6 +36,16 @@ function fixture(t: TestContext) {
 		about: "",
 		linked: true,
 		photo: undefined as Api.UserProfilePhoto | undefined,
+		firstName: "",
+		lastName: "",
+		username: "",
+		commonChatsCount: 1,
+		premium: false,
+		channelAbout: "",
+		channelDetailsError: undefined as Error | undefined,
+		channelPost: undefined as Api.Message | undefined,
+		channelPostError: undefined as Error | undefined,
+		personalChannelMessage: undefined as number | undefined,
 		enabled: true,
 		admin: false,
 		beforeProfile: async () => {},
@@ -91,7 +102,10 @@ function fixture(t: TestContext) {
 					id,
 					personalChannelId: state.linked ? linkedId : undefined,
 					about: state.about,
-					commonChatsCount: 1,
+					commonChatsCount: state.commonChatsCount,
+					...(state.personalChannelMessage !== undefined
+						? { personalChannelMessage: state.personalChannelMessage }
+						: {}),
 					settings: new Api.PeerSettings({}),
 					notifySettings: new Api.PeerNotifySettings({}),
 				})
@@ -100,8 +114,30 @@ function fixture(t: TestContext) {
 				Object.assign(fullUser, { personalPhoto: null })
 				return new Api.users.UserFull({
 					fullUser,
-					users: [new Api.User({ id, photo: state.photo })],
+					users: [
+						new Api.User({
+							id,
+							photo: state.photo,
+							firstName: state.firstName || undefined,
+							lastName: state.lastName || undefined,
+							username: state.username || undefined,
+							premium: state.premium,
+						}),
+					],
 					chats: state.linked ? [channel()] : [],
+				})
+			}
+			if (rpc instanceof Api.channels.GetFullChannel) {
+				if (state.channelDetailsError) throw state.channelDetailsError
+				assert.ok(rpc.channel instanceof Api.InputChannel)
+				assert.ok(rpc.channel.channelId.equals(linkedId))
+				return new Api.messages.ChatFull({
+					fullChat: new Api.ChannelFull({
+						id: linkedId,
+						about: state.channelAbout,
+					} as never),
+					chats: [],
+					users: [],
 				})
 			}
 			if (rpc instanceof Api.channels.GetChannels) return { chats: [channel()] }
@@ -124,6 +160,11 @@ function fixture(t: TestContext) {
 			return {}
 		},
 		getMessages: async (peer: Api.InputPeerChannel, { ids }: { ids: number[] }) => {
+			if (String(peer.channelId) === String(linkedId)) {
+				calls.push("read-post")
+				if (state.channelPostError) throw state.channelPostError
+				return ids.map((id) => (state.channelPost?.id === id ? state.channelPost : undefined))
+			}
 			calls.push("read")
 			assert.equal(String(peer.channelId), chatId.slice(4))
 			return ids.map((id) => current.get(id))
@@ -604,6 +645,222 @@ it("bans and removes bio-only NSFW or VPN spam profiles", async (t) => {
 		assert.deepEqual(f.sources, ["bio"], about)
 		assert.deepEqual([...f.current.keys()], [], about)
 	}
+})
+
+it("bans and removes composite spam-bot comments without a linked channel", async (t) => {
+	for (const text of [
+		"Ждать до 2027 года слишком долго.",
+		"Вот это ожидание будет долгим но интересным 2027 жди нас",
+	]) {
+		const f = fixture(t)
+		f.state.linked = false
+		f.state.about = ""
+		f.state.firstName = "Элина"
+		f.state.lastName = "Мартинова"
+		f.state.commonChatsCount = 0
+		f.state.premium = false
+		assert.equal(await f.review(f.input(101, "17", { message: text })), true, text)
+		assert.equal(f.bans.length, 1, text)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]], text)
+		assert.deepEqual(
+			f.records,
+			[
+				["ban", 101],
+				["delete", 101],
+			],
+			text,
+		)
+		assert.deepEqual(f.sources, ["spam"], text)
+		assert.deepEqual([...f.current.keys()], [], text)
+		assert.equal(f.calls.includes("channels.GetFullChannel"), false, text)
+	}
+})
+
+it("bans composite bot comments with a benign linked channel and generic praise", async (t) => {
+	for (const [firstName, text] of [
+		["Элина", "Звучит мило"],
+		["Алиса", "Выглядит потрясающе"],
+		["Полина", "Классный постер"],
+	] as const) {
+		const f = fixture(t)
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.firstName = firstName
+		f.state.commonChatsCount = 0
+		f.state.premium = false
+		assert.equal(
+			await f.review(f.input(101, "17", { message: text })),
+			true,
+			`${firstName}: ${text}`,
+		)
+		assert.equal(f.bans.length, 1, `${firstName}: ${text}`)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]], `${firstName}: ${text}`)
+		assert.deepEqual(
+			f.records,
+			[
+				["ban", 101],
+				["delete", 101],
+			],
+			`${firstName}: ${text}`,
+		)
+		assert.deepEqual(f.sources, ["spam"], `${firstName}: ${text}`)
+		assert.ok(f.calls.includes("channels.GetFullChannel"), `${firstName}: ${text}`)
+	}
+})
+
+it("bans and removes a benign-linked-channel bot when the channel about or pinned post is explicit", async (t) => {
+	for (const [about, post] of [
+		["ИИ РАЗДЕНЕТ 👀", ""],
+		["хентай, бесплатно, переходи t.me/x", ""],
+		["", "твоя похотливая дырка"],
+		["", "Byte VPN ⚡ 10 дней бесплатно"],
+	] as const) {
+		const f = fixture(t)
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.channelAbout = about
+		if (post) {
+			f.state.personalChannelMessage = 55
+			f.state.channelPost = new Api.Message({
+				id: 55,
+				date: 1,
+				peerId: new Api.PeerChannel({ channelId: linkedId }),
+				message: post,
+			})
+		}
+		assert.equal(
+			await f.review(f.input(101, "17", { message: "Спасибо" })),
+			true,
+			`${about} / ${post}`,
+		)
+		assert.equal(f.bans.length, 1, `${about} / ${post}`)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]], `${about} / ${post}`)
+		assert.deepEqual(f.sources, ["channel"], `${about} / ${post}`)
+		if (post) assert.ok(f.calls.includes("read-post"), post)
+	}
+})
+
+it("keeps real users, active chatters and questions on the normal path", async (t) => {
+	for (const [label, setup, text] of [
+		[
+			"premium with many chats",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.linked = false
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.lastName = "Мартинова"
+				f.state.commonChatsCount = 30
+				f.state.premium = true
+			},
+			"Ждать до 2027 года слишком долго.",
+		],
+		[
+			"low-trust generic praise without channel",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.linked = false
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Звучит мило",
+		],
+		[
+			"active chatter with linked channel",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Airborne Crew"
+				f.state.about = ""
+				f.state.firstName = "Eliss"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Ураа",
+		],
+		[
+			"active chatter comment",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Airborne Crew"
+				f.state.about = ""
+				f.state.firstName = "Eliss"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"О комменты добавили",
+		],
+		[
+			"Rocky209",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Airborne Crew"
+				f.state.about = ""
+				f.state.firstName = "Rocky209"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Ебат так быстро?",
+		],
+		[
+			"question",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Мой канал"
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Стоит смотреть?",
+		],
+		[
+			"concrete comment",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Мой канал"
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Мне понравилась рисовка",
+		],
+	] as const) {
+		const f = fixture(t)
+		setup(f)
+		assert.equal(await f.review(f.input(101, "17", { message: text })), false, label)
+		assert.deepEqual(f.bans, [], label)
+		assert.deepEqual(f.deletes, [], label)
+		assert.deepEqual(f.records, [], label)
+		assert.ok(f.current.has(101), label)
+	}
+})
+
+it("degrades extra detail RPC failures to clear while keeping strong and composite verdicts", async (t) => {
+	const normal = fixture(t)
+	normal.state.title = "Мой канал"
+	normal.state.about = ""
+	normal.state.channelDetailsError = Error("network")
+	assert.equal(await normal.review(normal.input(101, "17", { message: "Спасибо" })), false)
+	assert.deepEqual(normal.bans, [])
+	assert.deepEqual(normal.deletes, [])
+	assert.equal(normal.profiles(), 1)
+	assert.ok(normal.calls.includes("channels.GetFullChannel"))
+
+	const strong = fixture(t)
+	strong.state.title = "ИИ РАЗДЕНЕТ 👀"
+	strong.state.channelDetailsError = Error("network")
+	assert.equal(await strong.review(strong.input(101, "17", { message: "Спасибо" })), true)
+	assert.equal(strong.bans.length, 1)
+	assert.deepEqual(strong.sources, ["channel"])
+	assert.equal(strong.calls.includes("channels.GetFullChannel"), false)
+
+	const composite = fixture(t)
+	composite.state.title = "Мой канал"
+	composite.state.about = ""
+	composite.state.channelDetailsError = Error("network")
+	composite.state.firstName = "Элина"
+	composite.state.commonChatsCount = 0
+	composite.state.premium = false
+	assert.equal(await composite.review(composite.input(101, "17", { message: "Звучит мило" })), true)
+	assert.equal(composite.bans.length, 1)
+	assert.deepEqual(composite.deletes, [[chatId.slice(4), [101], true]])
+	assert.deepEqual(composite.sources, ["spam"])
 })
 
 it("keeps comments from ordinary channels and normal 18+ bios on the normal path", async (t) => {

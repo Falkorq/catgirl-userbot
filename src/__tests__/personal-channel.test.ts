@@ -47,6 +47,10 @@ function fixture(t: TestContext, title = "Фото 18+") {
 			chats: [channel("другой 🔞", { id: bigInt(91) }), channel(title)],
 		}),
 		refreshed: new Api.messages.Chats({ chats: [channel(title)] }) as Api.messages.TypeChats,
+		channelAbout: "",
+		channelDetailsError: undefined as Error | undefined,
+		channelPostError: undefined as Error | undefined,
+		channelPost: undefined as Api.Message | undefined,
 		errorAt: "",
 		error: Object.assign(new Error("FLOOD_WAIT_15"), { seconds: 15 }),
 		profileReads: 0,
@@ -62,7 +66,18 @@ function fixture(t: TestContext, title = "Фото 18+") {
 			assert.ok(target instanceof Api.PeerUser && target.userId.equals(id))
 			return state.peer
 		},
-		invoke: async (rpc: Api.users.GetFullUser | Api.channels.GetChannels) => {
+		getMessages: async (peer: Api.TypeInputPeer, options: { ids: number[] }) => {
+			observed("getMessages")
+			if (state.channelPostError) throw state.channelPostError
+			assert.ok(peer instanceof Api.InputPeerChannel)
+			assert.ok(peer.channelId.equals(linkedId) && peer.accessHash.equals(channelHash))
+			return options.ids.map((mid) =>
+				state.channelPost?.id === mid ? state.channelPost : undefined,
+			)
+		},
+		invoke: async (
+			rpc: Api.users.GetFullUser | Api.channels.GetChannels | Api.channels.GetFullChannel,
+		) => {
 			observed(rpc.className)
 			if (rpc instanceof Api.users.GetFullUser) {
 				state.profileReads++
@@ -70,6 +85,17 @@ function fixture(t: TestContext, title = "Фото 18+") {
 				assert.ok(rpc.id instanceof Api.InputUser)
 				assert.ok(rpc.id.userId.equals(id) && rpc.id.accessHash.equals(userHash))
 				return state.profile
+			}
+			if (rpc instanceof Api.channels.GetFullChannel) {
+				if (state.channelDetailsError) throw state.channelDetailsError
+				assert.ok(rpc.channel instanceof Api.InputChannel)
+				assert.ok(rpc.channel.channelId.equals(linkedId))
+				assert.ok(rpc.channel.accessHash?.equals(channelHash))
+				return new Api.messages.ChatFull({
+					fullChat: new Api.ChannelFull({ id: linkedId, about: state.channelAbout } as never),
+					chats: [],
+					users: [],
+				})
 			}
 			assert.ok(rpc instanceof Api.channels.GetChannels)
 			assert.equal(rpc.id.length, 1)
@@ -85,6 +111,21 @@ function fixture(t: TestContext, title = "Фото 18+") {
 		read: (target = "17", extra?: PersonalChannelExtra) =>
 			readPersonalChannel(client, t.name, target, extra),
 	}
+}
+
+const commentChatId = "-1001234567890"
+function commentMessage(
+	text: string,
+	patch: Partial<ConstructorParameters<typeof Api.Message>[0]> = {},
+) {
+	return new Api.Message({
+		id: 501,
+		date: 1,
+		peerId: new Api.PeerChannel({ channelId: bigInt(commentChatId.slice(4)) }),
+		fromId: new Api.PeerUser({ userId: id }),
+		message: text,
+		...patch,
+	})
 }
 
 it("recognizes an explicit age mark only in the confirmed linked broadcast's title", async (t) => {
@@ -266,6 +307,7 @@ it("checks a real avatar last and confirms its photo id without accepting a pers
 		"resolve",
 		"users.GetFullUser",
 		"channels.GetChannels",
+		"channels.GetFullChannel",
 		"users.GetFullUser",
 	])
 	f.state.beforeProfile = () => {
@@ -426,7 +468,11 @@ it("marks linked NSFW and VPN spam-bot channels and keeps normal channels clear"
 		const f = fixture(t, title)
 		f.state.profile.fullUser = full({ about })
 		assert.equal(await f.read("17", { bio: true }), "clear", title)
-		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "channels.GetChannels"], title)
+		assert.deepEqual(
+			f.calls,
+			["resolve", "users.GetFullUser", "channels.GetChannels", "channels.GetFullChannel"],
+			title,
+		)
 	}
 })
 
@@ -444,4 +490,315 @@ it("confirms a clear NSFW or VPN spam bio only after an identical reread", async
 		assert.deepEqual(sources, ["bio"], about)
 		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser", "users.GetFullUser"], about)
 	}
+})
+
+it("marks a benign linked channel from explicit NSFW or promo about and pinned post text", async (t) => {
+	for (const [about, post] of [
+		["ИИ РАЗДЕНЕТ 👀", ""],
+		["порно бот", ""],
+		["хентай, бесплатно, переходи t.me/x", ""],
+		["Byte VPN | попробуй", ""],
+		["порно 18+", ""],
+		["", "твоя похотливая дырка"],
+		["", "ИИ РАЗДЕНЕТ 👀"],
+		["", "Byte VPN ⚡ 10 дней бесплатно"],
+		["", "🔞"],
+	] as const) {
+		const f = fixture(t, "Мой канал")
+		f.state.profile.fullUser = full({
+			about: "Мой блог",
+			...(post ? { personalChannelMessage: 55 } : {}),
+		})
+		f.state.channelAbout = about
+		f.state.channelPost = new Api.Message({
+			id: 55,
+			date: 1,
+			peerId: new Api.PeerChannel({ channelId: linkedId }),
+			message: post,
+		})
+		const sources: string[] = []
+		assert.equal(
+			await f.read("17", { bio: true, onSource: (source) => sources.push(source) }),
+			"marked",
+			`${about} / ${post}`,
+		)
+		assert.deepEqual(sources, ["channel"], `${about} / ${post}`)
+		assert.deepEqual(
+			f.calls,
+			[
+				"resolve",
+				"users.GetFullUser",
+				"channels.GetChannels",
+				"channels.GetFullChannel",
+				...(post ? ["getMessages"] : []),
+			],
+			`${about} / ${post}`,
+		)
+	}
+	for (const [title, about, post] of [
+		["Хентай арт", "художник, рисую аниме", "Спасибо всем за поддержку"],
+		["VPN обзор", "Обзоры VPN. Пишите @admin", "VPN, t.me/x"],
+		["Обычный канал", "Мне 18+, люблю хентай и аниме", "люблю хентай и аниме"],
+		["Мой канал", "", "Классный пост"],
+	] as const) {
+		const f = fixture(t, title)
+		f.state.profile.fullUser = full({
+			about: "Мой блог",
+			...(post ? { personalChannelMessage: 55 } : {}),
+		})
+		f.state.channelAbout = about
+		f.state.channelPost = new Api.Message({
+			id: 55,
+			date: 1,
+			peerId: new Api.PeerChannel({ channelId: linkedId }),
+			message: post,
+		})
+		assert.equal(await f.read("17", { bio: true }), "clear", `${title} / ${about} / ${post}`)
+	}
+})
+
+it("marks composite spam-bot profiles from verified comments and keeps real users clear", async (t) => {
+	const readWithComment = (
+		f: ReturnType<typeof fixture>,
+		text: string,
+		patch: Partial<ConstructorParameters<typeof Api.Message>[0]> = {},
+	) =>
+		f.read("17", {
+			bio: true,
+			comment: { chatId: commentChatId, message: commentMessage(text, patch) },
+		})
+
+	for (const text of [
+		"Ждать до 2027 года слишком долго.",
+		"Вот это ожидание будет долгим но интересным 2027 жди нас",
+	]) {
+		const f = fixture(t)
+		f.state.profile.fullUser = full({
+			about: "",
+			personalChannelId: undefined,
+			commonChatsCount: 0,
+		})
+		f.state.profile.users = [
+			user({ id: bigInt(18) }),
+			user({ firstName: "Элина", lastName: "Мартинова" }),
+		]
+		const sources: string[] = []
+		assert.equal(
+			await f.read("17", {
+				bio: true,
+				comment: { chatId: commentChatId, message: commentMessage(text) },
+				onSource: (source) => sources.push(source),
+			}),
+			"marked",
+			text,
+		)
+		assert.deepEqual(sources, ["spam"], text)
+		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser"], text)
+	}
+	for (const [firstName, text] of [
+		["Элина", "Звучит мило"],
+		["Алиса", "Выглядит потрясающе"],
+		["Полина", "Классный постер"],
+	] as const) {
+		const f = fixture(t, "Мой канал")
+		f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+		f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName })]
+		const sources: string[] = []
+		assert.equal(
+			await f.read("17", {
+				bio: true,
+				comment: { chatId: commentChatId, message: commentMessage(text) },
+				onSource: (source) => sources.push(source),
+			}),
+			"marked",
+			`${firstName}: ${text}`,
+		)
+		assert.deepEqual(sources, ["spam"], `${firstName}: ${text}`)
+		assert.deepEqual(
+			f.calls,
+			["resolve", "users.GetFullUser", "channels.GetChannels", "channels.GetFullChannel"],
+			`${firstName}: ${text}`,
+		)
+	}
+
+	// Profile-only checks without a comment keep the old strong rules.
+	const noComment = fixture(t, "Мой канал")
+	noComment.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	noComment.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+	assert.equal(await noComment.read("17", { bio: true }), "clear")
+
+	for (const [label, configure, text] of [
+		[
+			"premium with high common chats",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({
+					about: "",
+					personalChannelId: undefined,
+					commonChatsCount: 24,
+				})
+				f.state.profile.users = [
+					user({ id: bigInt(18) }),
+					user({ firstName: "Элина", lastName: "Мартинова", premium: true }),
+				]
+			},
+			"Ждать до 2027 года слишком долго.",
+		],
+		[
+			"generic praise without channel",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({
+					about: "",
+					personalChannelId: undefined,
+					commonChatsCount: 0,
+				})
+				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+			},
+			"Звучит мило",
+		],
+		[
+			"active chatter with linked channel",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+				f.state.profile.users = [
+					user({ id: bigInt(18) }),
+					user({ firstName: "Eliss", lastName: "" }),
+				]
+				f.state.refreshed = new Api.messages.Chats({
+					chats: [channel("Airborne Crew")],
+				})
+			},
+			"Ураа",
+		],
+		[
+			"question",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+			},
+			"Стоит смотреть?",
+		],
+		[
+			"concrete comment",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+			},
+			"Мне понравилась рисовка",
+		],
+	] as const) {
+		const f = fixture(
+			t,
+			label === "active chatter with linked channel" ? "Airborne Crew" : "Мой канал",
+		)
+		configure(f)
+		assert.equal(await readWithComment(f, text), "clear", label)
+	}
+
+	const rock = fixture(t, "Airborne Crew")
+	rock.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	rock.state.profile.users = [
+		user({ id: bigInt(18) }),
+		user({ firstName: "Rocky209", lastName: "" }),
+	]
+	assert.equal(await readWithComment(rock, "Ебат так быстро?"), "clear")
+
+	const invalid = fixture(t, "Мой канал")
+	invalid.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	invalid.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+	assert.equal(
+		await readWithComment(invalid, "Ждать до 2027 года слишком долго.", {
+			fwdFrom: new Api.MessageFwdHeader({ date: 1 }),
+		}),
+		"unknown",
+	)
+})
+
+it("degrades gracefully when extra channel detail or pinned post RPCs fail", async (t) => {
+	const f = fixture(t, "Мой канал")
+	f.state.profile.fullUser = full({ about: "Мой блог" })
+	f.state.channelAbout = "ИИ РАЗДЕНЕТ 👀"
+	f.state.channelDetailsError = Object.assign(new Error("FLOOD_WAIT_15"), { seconds: 15 })
+	assert.equal(await f.read("17", { bio: true }), "clear")
+	assert.deepEqual(f.calls, [
+		"resolve",
+		"users.GetFullUser",
+		"channels.GetChannels",
+		"channels.GetFullChannel",
+	])
+
+	const post = fixture(t, "Мой канал")
+	post.state.profile.fullUser = full({ about: "Мой блог", personalChannelMessage: 55 })
+	post.state.channelPost = new Api.Message({
+		id: 55,
+		date: 1,
+		peerId: new Api.PeerChannel({ channelId: linkedId }),
+		message: "твоя похотливая дырка",
+	})
+	post.state.channelPostError = Error("network")
+	assert.equal(await post.read("17", { bio: true }), "clear")
+	assert.deepEqual(post.calls, [
+		"resolve",
+		"users.GetFullUser",
+		"channels.GetChannels",
+		"channels.GetFullChannel",
+		"getMessages",
+	])
+
+	const strong = fixture(t, "ИИ РАЗДЕНЕТ 👀")
+	strong.state.profile.fullUser = full({ about: "Мой блог" })
+	strong.state.channelDetailsError = Error("network")
+	const strongSources: string[] = []
+	assert.equal(
+		await strong.read("17", { bio: true, onSource: (source) => strongSources.push(source) }),
+		"marked",
+	)
+	assert.deepEqual(strongSources, ["channel"])
+	assert.deepEqual(strong.calls, ["resolve", "users.GetFullUser", "channels.GetChannels"])
+
+	const composite = fixture(t, "Мой канал")
+	composite.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	composite.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+	composite.state.channelDetailsError = Error("network")
+	assert.equal(
+		await composite.read("17", {
+			bio: true,
+			comment: {
+				chatId: commentChatId,
+				message: commentMessage("Звучит мило"),
+			},
+		}),
+		"marked",
+	)
+
+	for (const personalChannelMessage of [0, -5, 1.5, 2_147_483_648, Number.NaN]) {
+		const invalid = fixture(t, "Мой канал")
+		invalid.state.profile.fullUser = full({
+			about: "Мой блог",
+			personalChannelMessage,
+		})
+		invalid.state.channelPost = new Api.Message({
+			id: 55,
+			date: 1,
+			peerId: new Api.PeerChannel({ channelId: linkedId }),
+			message: "ИИ РАЗДЕНЕТ 👀",
+		})
+		assert.equal(await invalid.read("17", { bio: true }), "clear", String(personalChannelMessage))
+		assert.equal(invalid.calls.includes("getMessages"), false, String(personalChannelMessage))
+	}
+
+	const unknown = fixture(t, "Мой канал")
+	unknown.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	unknown.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
+	unknown.state.refreshed = new Api.messages.Chats({ chats: [channel("Другое название")] })
+	const unknownSources: string[] = []
+	assert.equal(
+		await unknown.read("17", {
+			bio: true,
+			comment: { chatId: commentChatId, message: commentMessage("Звучит мило") },
+			onSource: (source) => unknownSources.push(source),
+		}),
+		"unknown",
+	)
+	assert.deepEqual(unknownSources, [])
+	assert.equal(unknown.calls.includes("channels.GetFullChannel"), false)
 })

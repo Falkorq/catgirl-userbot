@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { spamBotBio, spamBotChannel } from "../spam-bots.js"
+import {
+	spamBotBio,
+	spamBotChannel,
+	spamBotCommentScore,
+	spamBotNameScore,
+	spamBotProfile,
+} from "../spam-bots.js"
 
 describe("spam-bot channel and bio classifier", () => {
 	it("catches the confirmed NSFW and VPN screenshot examples", () => {
@@ -147,5 +153,333 @@ describe("spam-bot channel and bio classifier", () => {
 		assert.equal(spamBotChannel("ТВОЯ ПОХОТЛИВАЯ ДЫРКА"), true)
 		assert.equal(spamBotChannel("БИТРИКС ВПН | ПОПРОБУЙ"), true)
 		assert.equal(spamBotChannel("Byte\u00a0VPN\t⚡\u00a010\u00a0дней\u00a0бесплатно"), true)
+	})
+})
+
+describe("composite spam-bot profile classifier", () => {
+	it("scores AI-like anticipation comments higher than short generic praise and ignores normal replies", () => {
+		for (const [text, score] of [
+			["Ждать до 2027 года слишком долго.", 2],
+			["Вот это ожидание будет долгим но интересным 2027 жди нас", 2],
+			["Как же долго ждать", 2],
+			["Скорее бы вышло", 2],
+			["Буду ждать с нетерпением", 2],
+			["Звучит мило", 1],
+			["Ну наконец-то", 1],
+			["Обязательно посмотрю", 1],
+			["Выглядит потрясающе", 1],
+			["Вот это новость!", 1],
+			["Классный постер", 1],
+			["Стоит смотреть?", 0],
+			["Когда выйдет?", 0],
+			["Когда выйдет", 0],
+			["Спасибо", 0],
+			["Зайки", 0],
+			["Ураа", 0],
+			["О комменты добавили", 0],
+			["Как ты так быстро пишешь", 0],
+			["Ебат так быстро?", 0],
+			["Мне понравилась рисовка", 0],
+			["Я был на море в Сочи", 0],
+			["Классный пост", 0],
+			["", 0],
+		] as const) {
+			assert.equal(spamBotCommentScore(text), score, text)
+		}
+		assert.equal(spamBotCommentScore(undefined), 0)
+	})
+
+	it("scores plain female names strong, plain first+last names weak and stylized names clear", () => {
+		for (const [firstName, lastName, username, score] of [
+			["Элина", "", undefined, 2],
+			["Элина", "Мартинова", undefined, 2],
+			["Элина Мартинова", "", undefined, 2],
+			["Алиса", "", undefined, 2],
+			["Полина", "", undefined, 2],
+			["Тата", "Магнит", undefined, 2],
+			["Avital", "Green", undefined, 2],
+			["Анна-Мария", "Смирнова", undefined, 2],
+			["Иван", "Петров", undefined, 1],
+			["Peter", "Parker", undefined, 1],
+			["Иван", "Петров", "user1234567", 2],
+			["_BeStVoRgJi_", "", undefined, 0],
+			["Rocky209", "", undefined, 0],
+			["Peter", "", undefined, 0],
+			["Eliss", "", undefined, 0],
+			["RENSUKE", "", undefined, 0],
+			["", "", undefined, 0],
+		] as const) {
+			assert.equal(
+				spamBotNameScore(firstName, lastName, username),
+				score,
+				`${firstName} ${lastName} @${username}`,
+			)
+		}
+	})
+
+	it("marks low-trust bots with strong AI anticipation comments even without a linked channel", () => {
+		for (const commentText of [
+			"Ждать до 2027 года слишком долго.",
+			"Вот это ожидание будет долгим но интересным 2027 жди нас",
+		]) {
+			for (const [firstName, lastName] of [
+				["Элина", ""],
+				["Элина", "Мартинова"],
+			] as const) {
+				assert.equal(
+					spamBotProfile({
+						commentText,
+						firstName,
+						lastName,
+						commonChatsCount: 0,
+						premium: false,
+						linkedChannel: false,
+					}),
+					true,
+					`${firstName} ${lastName}: ${commentText}`,
+				)
+			}
+		}
+	})
+
+	it("marks low-trust bots with a linked channel and generic praise", () => {
+		for (const [firstName, commentText] of [
+			["Элина", "Звучит мило"],
+			["Алиса", "Выглядит потрясающе"],
+			["Полина", "Классный постер"],
+		] as const) {
+			assert.equal(
+				spamBotProfile({
+					commentText,
+					firstName,
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Мой канал",
+				}),
+				true,
+				`${firstName}: ${commentText}`,
+			)
+		}
+	})
+
+	it("marks strong channel or bio matches immediately through spamBotProfile", () => {
+		for (const input of [
+			{ channelTitle: "ИИ РАЗДЕНЕТ 👀", commentText: "Спасибо" },
+			{
+				channelTitle: "Мой канал",
+				channelAbout: "хентай, бесплатно, переходи t.me/x",
+				commentText: "Спасибо",
+			},
+			{
+				channelTitle: "Мой канал",
+				channelPostText: "Byte VPN ⚡ 10 дней бесплатно",
+				commentText: "Спасибо",
+			},
+			{ bio: "твоя похотливая дырка", commentText: "Спасибо" },
+		]) {
+			assert.equal(spamBotProfile(input), true, JSON.stringify(input))
+		}
+	})
+
+	it("keeps real users, active chatters, questions and concrete comments clear", () => {
+		for (const [label, input] of [
+			[
+				"premium with many chats",
+				{
+					firstName: "Элина",
+					lastName: "Мартинова",
+					commentText: "Ждать до 2027 года слишком долго.",
+					commonChatsCount: 24,
+					premium: true,
+				},
+			],
+			[
+				"no channel generic only",
+				{
+					firstName: "Элина",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+				},
+			],
+			[
+				"linked channel but high trust",
+				{
+					firstName: "Полина",
+					commentText: "Звучит мило",
+					commonChatsCount: 18,
+					premium: true,
+					linkedChannel: true,
+					channelTitle: "Мой блог",
+				},
+			],
+			[
+				"personal photo trust",
+				{
+					firstName: "Алиса",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					hasPhoto: true,
+					personalPhoto: true,
+				},
+			],
+			[
+				"Eliss chatter",
+				{
+					firstName: "Eliss",
+					commentText: "Ураа",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Airborne Crew",
+				},
+			],
+			[
+				"Eliss normal reply",
+				{
+					firstName: "Eliss",
+					commentText: "О комменты добавили",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Airborne Crew",
+				},
+			],
+			[
+				"Rocky209",
+				{
+					firstName: "Rocky209",
+					commentText: "Ебат так быстро?",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Airborne Crew",
+				},
+			],
+			[
+				"question",
+				{
+					firstName: "Элина",
+					commentText: "Стоит смотреть?",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"question when",
+				{
+					firstName: "Элина",
+					commentText: "Когда выйдет?",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"thanks",
+				{
+					firstName: "Элина",
+					commentText: "Спасибо",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"зайки",
+				{
+					firstName: "Элина",
+					commentText: "Зайки",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"concrete personal comment",
+				{
+					firstName: "Элина",
+					commentText: "Мне понравилась рисовка",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"plain first+last without channel",
+				{
+					firstName: "Дмитрий",
+					lastName: "Соколов",
+					commentText: "Как же долго ждать",
+					commonChatsCount: 0,
+					premium: false,
+				},
+			],
+			[
+				"plain first+last with generic praise and channel",
+				{
+					firstName: "Дмитрий",
+					lastName: "Соколов",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"normal VPN review channel active user",
+				{
+					firstName: "Eliss",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "VPN обзор",
+					channelAbout: "Обзоры VPN. Пишите @admin",
+					bio: "VPN, t.me/x",
+				},
+			],
+			[
+				"normal art channel active user",
+				{
+					firstName: "Eliss",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Хентай арт",
+					channelAbout: "художник, рисую аниме",
+					bio: "люблю хентай и аниме",
+				},
+			],
+			[
+				"stylized name",
+				{
+					firstName: "_BeStVoRgJi_",
+					commentText: "Звучит мило",
+					commonChatsCount: 0,
+					premium: false,
+					linkedChannel: true,
+				},
+			],
+			[
+				"premium real user with normal review channel",
+				{
+					firstName: "Элина",
+					commentText: "Ждать до 2027 года слишком долго.",
+					commonChatsCount: 14,
+					premium: true,
+					linkedChannel: true,
+					channelTitle: "VPN обзор",
+					channelAbout: "Обзоры VPN. Пишите @admin",
+				},
+			],
+		] as const) {
+			assert.equal(spamBotProfile(input), false, label)
+		}
 	})
 })

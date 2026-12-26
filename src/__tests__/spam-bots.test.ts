@@ -164,6 +164,10 @@ describe("composite spam-bot profile classifier", () => {
 			["Как же долго ждать", 2],
 			["Скорее бы вышло", 2],
 			["Буду ждать с нетерпением", 2],
+			["Подождать до 2027 года", 2],
+			["Дождаться 2027 года", 2],
+			["Дождаться выхода в 2027 году", 2],
+			["2027 года дождаться", 2],
 			["Звучит мило", 1],
 			["Ну наконец-то", 1],
 			["Обязательно посмотрю", 1],
@@ -199,6 +203,9 @@ describe("composite spam-bot profile classifier", () => {
 			["Тата", "Магнит", undefined, 2],
 			["Avital", "Green", undefined, 2],
 			["Анна-Мария", "Смирнова", undefined, 2],
+			["Элина 🌸", "", undefined, 2],
+			["Элина", "Мартинова 🌸", undefined, 2],
+			["Алиса ✨", "", undefined, 2],
 			["Иван", "Петров", undefined, 1],
 			["Peter", "Parker", undefined, 1],
 			["Иван", "Петров", "user1234567", 2],
@@ -207,6 +214,11 @@ describe("composite spam-bot profile classifier", () => {
 			["Peter", "", undefined, 0],
 			["Eliss", "", undefined, 0],
 			["RENSUKE", "", undefined, 0],
+			["Элина2", "", undefined, 0],
+			["Элина_", "", undefined, 0],
+			["Элина 🌸2", "", undefined, 0],
+			["ЭЛИНА", "", undefined, 0],
+			["Элина 2", "", undefined, 0],
 			["", "", undefined, 0],
 		] as const) {
 			assert.equal(
@@ -242,25 +254,112 @@ describe("composite spam-bot profile classifier", () => {
 		}
 	})
 
-	it("marks low-trust bots with a linked channel and generic praise", () => {
+	it("marks linked-channel bots with a strong AI comment even when commonChatsCount is 1", () => {
+		for (const [firstName, commentText] of [
+			["Элина", "Ждать до 2027 года слишком долго."],
+			["Алиса", "Ждать до 2027 года слишком долго."],
+			["Полина", "Вот это ожидание будет долгим но интересным 2027 жди нас"],
+			["Алиса", "Подождать до 2027 года"],
+		] as const) {
+			for (const commonChatsCount of [0, 1]) {
+				for (const personalPhoto of [false, true]) {
+					assert.equal(
+						spamBotProfile({
+							commentText,
+							firstName,
+							commonChatsCount,
+							premium: false,
+							linkedChannel: true,
+							channelTitle: "Мой канал",
+							hasPhoto: personalPhoto,
+							personalPhoto,
+						}),
+						true,
+						`${firstName}: ${commentText} / chats=${commonChatsCount} / photo=${personalPhoto}`,
+					)
+				}
+			}
+		}
+	})
+
+	it("never marks from weak generic praise alone, even for a low-trust listed name with a benign linked channel", () => {
 		for (const [firstName, commentText] of [
 			["Элина", "Звучит мило"],
-			["Алиса", "Выглядит потрясающе"],
-			["Полина", "Классный постер"],
+			["Алиса", "Звучит мило"],
+			["Алиса", "Классный постер"],
+			["Полина", "Выглядит потрясающе"],
 		] as const) {
-			assert.equal(
-				spamBotProfile({
-					commentText,
-					firstName,
-					commonChatsCount: 0,
-					premium: false,
-					linkedChannel: true,
-					channelTitle: "Мой канал",
-				}),
-				true,
-				`${firstName}: ${commentText}`,
-			)
+			for (const commonChatsCount of [0, 1]) {
+				for (const linkedChannel of [false, true]) {
+					assert.equal(
+						spamBotProfile({
+							commentText,
+							firstName,
+							commonChatsCount,
+							premium: false,
+							linkedChannel,
+							channelTitle: linkedChannel ? "Мой канал" : undefined,
+						}),
+						false,
+						`${firstName}: ${commentText} / chats=${commonChatsCount} / linked=${linkedChannel}`,
+					)
+				}
+			}
 		}
+	})
+
+	it("keeps no-channel listed names with strong AI comments clear when commonChatsCount is 1", () => {
+		for (const [firstName, lastName] of [
+			["Элина", ""],
+			["Элина", "Мартинова"],
+			["Алиса", ""],
+			["Полина", ""],
+		] as const) {
+			for (const commentText of ["Ждать до 2027 года слишком долго.", "Подождать до 2027 года"]) {
+				assert.equal(
+					spamBotProfile({
+						commentText,
+						firstName,
+						lastName,
+						commonChatsCount: 1,
+						premium: false,
+						linkedChannel: false,
+					}),
+					false,
+					`${firstName} ${lastName}: ${commentText}`,
+				)
+			}
+		}
+	})
+
+	it("keeps premium users clear from composite matches unless a strong channel or bio matches", () => {
+		for (const commonChatsCount of [0, 1]) {
+			for (const linkedChannel of [false, true]) {
+				assert.equal(
+					spamBotProfile({
+						commentText: "Ждать до 2027 года слишком долго.",
+						firstName: "Элина",
+						lastName: "Мартинова",
+						commonChatsCount,
+						premium: true,
+						linkedChannel,
+						channelTitle: linkedChannel ? "Мой канал" : undefined,
+					}),
+					false,
+					`chats=${commonChatsCount} linked=${linkedChannel}`,
+				)
+			}
+		}
+		assert.equal(
+			spamBotProfile({
+				commentText: "Спасибо",
+				firstName: "Элина",
+				premium: true,
+				linkedChannel: true,
+				channelTitle: "ИИ РАЗДЕНЕТ 👀",
+			}),
+			true,
+		)
 	})
 
 	it("marks strong channel or bio matches immediately through spamBotProfile", () => {
@@ -307,7 +406,7 @@ describe("composite spam-bot profile classifier", () => {
 				"linked channel but high trust",
 				{
 					firstName: "Полина",
-					commentText: "Звучит мило",
+					commentText: "Ждать до 2027 года слишком долго.",
 					commonChatsCount: 18,
 					premium: true,
 					linkedChannel: true,
@@ -315,15 +414,36 @@ describe("composite spam-bot profile classifier", () => {
 				},
 			],
 			[
-				"personal photo trust",
+				"personal photo protects no-channel borderline",
+				{
+					firstName: "Алиса",
+					commentText: "Ждать до 2027 года слишком долго.",
+					commonChatsCount: 0,
+					premium: false,
+					hasPhoto: true,
+					personalPhoto: true,
+				},
+			],
+			[
+				"benign linked channel generic praise with zero chats",
 				{
 					firstName: "Алиса",
 					commentText: "Звучит мило",
 					commonChatsCount: 0,
 					premium: false,
 					linkedChannel: true,
-					hasPhoto: true,
-					personalPhoto: true,
+					channelTitle: "Мой канал",
+				},
+			],
+			[
+				"benign linked channel generic praise with one chat",
+				{
+					firstName: "Элина",
+					commentText: "Классный постер",
+					commonChatsCount: 1,
+					premium: false,
+					linkedChannel: true,
+					channelTitle: "Мой канал",
 				},
 			],
 			[

@@ -99,13 +99,9 @@ export async function inspectReportedComment(input: {
 		if (verdict === "clear") return "сейчас в профиле автора отметки 18+ не вижу"
 		if (source === "spam")
 			return "сейчас профиль и комментарий автора похожи на спам-бота, по ссылке только проверила"
-		const where =
-			source === "bio"
-				? "в описании"
-				: source === "avatar"
-					? "на аватарке"
-					: "в названии привязанного канала"
-		return `сейчас вижу 18+ ${where}, по ссылке только проверила`
+		if (source === "bio") return "сейчас вижу 18+ в описании, по ссылке только проверила"
+		if (source === "avatar") return "сейчас вижу 18+ на аватарке, по ссылке только проверила"
+		return "сейчас вижу 18+ или спам-бота в привязанном канале, по ссылке только проверила"
 	}
 	let timer: ReturnType<typeof setTimeout> | undefined
 	try {

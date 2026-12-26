@@ -116,10 +116,10 @@ export function spamBotChannel(title: string, bio?: string | null): boolean {
 	return !!about && spamBotBio(about)
 }
 
-// Composite profile/comment signals. The score is deliberately additive and
-// conservative: a strong channel/bio match still wins on its own, otherwise a
-// bot-style name + generic AI-like comment + low-trust profile must all line up
-// to reach the threshold.
+// Composite profile/comment signals. A strong channel/bio match still wins on
+// its own. Otherwise a STRONG AI-like comment (Signal A === 2) + bot-style
+// name + profile risk must line up to reach the threshold; weak generic praise
+// alone never triggers a composite ban.
 export const SPAM_BOT_COMPOSITE_THRESHOLD = 6
 
 // Signal A: AI-like generic comments under channel posts.
@@ -127,15 +127,15 @@ export const SPAM_BOT_COMPOSITE_THRESHOLD = 6
 // praise/anticipation with no concrete personal detail. Questions and ordinary
 // chat replies score 0.
 const STRONG_COMMENT_PATTERNS = [
-	/(?<![\p{L}])(?:ждать|жду|ждем|жди|ждите|подождите|подождем|ожидаем|ожидаю|ожидани)\p{L}*[^.!?]{0,60}(?<!\d)20\d{2}(?!\d)/u,
-	/(?<!\d)20\d{2}(?!\d)[^.!?]{0,40}(?<![\p{L}])(?:жди|ждите|ждем|жду|ждать|ожидаем|подождем)\p{L}*/u,
-	/(?<![\p{L}])(?:как\s+же|так|очень|слишком|целую\s+вечность)\s+долго\s+(?:ждать|ждем|жду|жди|ждите|тянется|придется)/u,
+	/(?<![\p{L}])(?:ждать|жду|ждем|жди|ждите|подождать|подожди|подождите|подождем|дождаться|дождись|дождитесь|ожидаем|ожидаю|ожидани)\p{L}*[^.!?]{0,60}(?<!\d)20\d{2}(?!\d)/u,
+	/(?<!\d)20\d{2}(?!\d)[^.!?]{0,40}(?<![\p{L}])(?:жди|ждите|ждем|жду|ждать|подождать|подожди|подождите|подождем|дождаться|дождись|дождитесь|ожидаем)\p{L}*/u,
+	/(?<![\p{L}])(?:как\s+же|так|очень|слишком|целую\s+вечность)\s+долго\s+(?:ждать|ждем|жду|жди|ждите|подождать|дожидаться|дождаться|тянется|придется)/u,
 	/(?<![\p{L}])ожидани\p{L}*\s+(?:будет\s+|вышло\s+|получилось\s+|выглядит\s+)?(?:таким\s+|такое\s+|очень\s+|слишком\s+)?долг\p{L}*/u,
 	/(?<![\p{L}])(?:скорее|поскорее)\s+бы\s+\p{L}+/u,
 	/(?<![\p{L}])ждать\s+с\s+нетерпением/u,
 	/(?<![\p{L}])(?:жду|ждем)\s+с\s+нетерпением/u,
 	/(?<![\p{L}])с\s+нетерпением\s+(?:жду|ждем|ждать|жди|ждите)/u,
-	/(?<![\p{L}])вечность\s+(?:ждать|ждем|жду)/u,
+	/(?<![\p{L}])вечность\s+(?:ждать|ждем|жду|подождать|дожидаться|дождаться)/u,
 ]
 
 const QUESTION_START =
@@ -165,8 +165,9 @@ export function spamBotCommentScore(text?: string | null): number {
 
 // Signal B: plain female first name (or first+last with a listed female first
 // name) is the strong bot-style name pattern. Any other plain two-word name is a
-// weaker signal; stylized handles, digits, emoji, ALL CAPS and single unknown
-// words stay clear.
+// weaker signal; stylized handles, digits, underscores, ALL CAPS and single
+// unknown words stay clear. A trailing emoji/symbol suffix (e.g. "Элина 🌸") is
+// tolerated and ignored.
 const FEMALE_NAMES = new Set(
 	`алиса алина элина полина тата анна аня алена александра саша альбина анастасия настя ангелина анжела анжелика анфиса ариана арина агата аглая аида аиша амина анита антонина тоня валентина валерия лера варвара василиса вера вероника виктория вика виолетта влада владислава галина галя глафира дарья даша диана доминика ева евгения екатерина катя есения жанна зинаида злата зоя инга инна ирина ира камила карина каролина кира клавдия кристина ксения ксюша лада лариса лейла лена елена лидия лиза елизавета лилия лилиана лиана лика лина любовь людмила мадина майя маргарита рита марианна марина мария маша мила милана милена мирослава надежда наталья наташа нелли нина ника николь оксана олеся ольга оля пелагея регина римма роза ростислава руслана сабина светлана света серафима снежана софия софья соня станислава стелла таисия тамара таня татьяна ульяна юлиана фаина эвелина элеонора эльвира эльмира эмилия эмма эрика юлия юля яна ярослава ясмина alisa alice alina elina polina tata anna ann anne anastasia nastya alexandra sasha alyona alena albina angelina angela angie anfisa ariana arina agata agatha aglaya aida aisha amina anita antonina tonya valentina valeria lera barbara varvara vasilisa vera veronica veronika victoria viktoria vika violet violetta vladislava galina daria darya dasha diana dominika eva evgenia ekaterina kate katya yesenia esenia zhanna zinaida zlata zoya inga inna irina ira camila kamila karina carolina karolina kira claudia kristina christina ksenia kseniya ksusha lada larisa leila layla lena elena lydia lisa elizabeth elizaveta lilia liliana liana lika lina love lyubov lyudmila madina maya maia margarita rita marianna marina maria mary masha mila milana milena miroslava nadezhda natalia natalya natalie natasha nellie nelly nina nika nicole nikole oksana olesya olga olia olya pelageya regina rimma rosa rose ruslana sabina svetlana sveta serafima snezhana sofia sophia sophie sonya sonia sofya stanislava stella taisia tamara tanya tatiana tatyana juliana uliana ulyana faina evelina eleonora elvira elmira emilia emma erika yuliana julia yulia yulya jana yana yaroslava yasmina avital tamar yael noa shira lior orit rina nadia nadya jessica jennifer ashley emily olivia mia ava isabella charlotte amelia harper evelyn abigail ella scarlett grace chloe lily hannah zoe nora`.split(
 		" ",
@@ -180,7 +181,12 @@ const AUTO_USERNAME = /^(?:user|id|acc|tg|anon)\d{5,}$/u
 function plainNameWords(firstName?: string | null, lastName?: string | null): string[] | undefined {
 	const clean = (value?: string | null) =>
 		(value ?? "").normalize("NFKC").trim().replace(/\s+/gu, " ")
-	const words = [clean(firstName), clean(lastName)].filter(Boolean).join(" ").split(" ")
+	const combined = [clean(firstName), clean(lastName)]
+		.filter(Boolean)
+		.join(" ")
+		.replace(/(?:[\p{S}\p{M}\u200d]|\s)+$/gu, "")
+	if (!combined) return
+	const words = combined.split(" ")
 	if (words.length === 0 || words.length > 2) return
 	if (!words.every((word) => NAME_WORD.test(word))) return
 	return words
@@ -224,10 +230,19 @@ export type SpamBotProfileInput = {
 /**
  * Composite spam-bot verdict over verified profile facts and the live
  * channel-discussion comment. A strong channel/bio match is always true.
- * Otherwise the composite score is:
- * comment (Signal A 0..2) + name (Signal B 0..2) + profile risk
- * (+1 commonChatsCount === 0, +1 non-premium, +1 linked channel, -1 verified
- * personal photo), requiring at least SPAM_BOT_COMPOSITE_THRESHOLD (6).
+ * Composite requires a STRONG AI-like comment (Signal A === 2); weak generic
+ * praise (score 1) never triggers an automatic ban.
+ * Composite score = comment (2) + name (Signal B 1..2) + profile risk:
+ * +1 non-premium, +1 linked channel, +1 commonChatsCount === 0 (waived when a
+ * verified personal photo is present), -1 premium.
+ * With the threshold 6:
+ * - non-premium + listed female name (2) + strong AI comment (2) + linked
+ *   channel marks regardless of commonChatsCount and personal photo (6);
+ * - without a linked channel it marks only when commonChatsCount === 0
+ *   (2+2+2=6); commonChatsCount >= 1 stays clear (5) as a conservative
+ *   limitation against banning real non-premium women on one weak fact;
+ * - premium users stay below the threshold in composite (max 5) and are only
+ *   marked by an immediate strong channel/bio match.
  */
 export function spamBotProfile(input: SpamBotProfileInput): boolean {
 	const context = [input.bio, input.channelAbout, input.channelPostText]
@@ -235,14 +250,14 @@ export function spamBotProfile(input: SpamBotProfileInput): boolean {
 		.join("\n")
 	if (spamBotChannel(input.channelTitle ?? "", context)) return true
 	const comment = spamBotCommentScore(input.commentText)
-	if (comment === 0) return false
+	if (comment < 2) return false
 	const name = spamBotNameScore(input.firstName, input.lastName, input.username)
 	if (name === 0) return false
-	let risk = 0
-	if (input.commonChatsCount === 0) risk += 1
-	if (input.premium !== true) risk += 1
+	const personalPhoto = input.hasPhoto !== false && input.personalPhoto === true
+	let risk = input.premium === true ? -1 : 1
 	if (input.linkedChannel === true) risk += 1
-	// Missing avatars are ordinary; only a verified personal photo offsets risk.
-	if (input.hasPhoto !== false && input.personalPhoto === true) risk -= 1
+	// A verified personal photo only offsets the new-account point; it never
+	// cancels the linked-channel + non-premium signals.
+	if (input.commonChatsCount === 0 && !personalPhoto) risk += 1
 	return comment + name + risk >= SPAM_BOT_COMPOSITE_THRESHOLD
 }

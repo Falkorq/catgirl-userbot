@@ -108,6 +108,7 @@ export function createProfileModerator(now = Date.now) {
 				comment: { chatId, message: m },
 				bio: true,
 				avatar: p.avatarMarker,
+				diagnose: p.diagnose,
 				onSource: (source) => {
 					evidence = source
 				},

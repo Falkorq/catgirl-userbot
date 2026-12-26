@@ -12,6 +12,7 @@ export type PersonalChannelExtra = {
 	bio?: boolean
 	avatar?: (user: Api.User) => Promise<ChannelCheck>
 	onSource?: (source: PersonalChannelSource) => void
+	diagnose?: (code: string) => void
 }
 
 async function profileUser(
@@ -205,6 +206,7 @@ async function readChannelDetails(
 	linked: bigInt.BigInteger,
 	accessHash: bigInt.BigInteger,
 	postId: unknown,
+	diagnose?: (code: string) => void,
 ): Promise<{ about: string; postText: string }> {
 	let about = ""
 	let postText = ""
@@ -217,7 +219,9 @@ async function readChannelDetails(
 		const fullChat = data?.fullChat
 		if (fullChat instanceof Api.ChannelFull && String(fullChat.id) === channelId)
 			about = typeof fullChat.about === "string" ? fullChat.about : ""
-	} catch {}
+	} catch {
+		diagnose?.("channel-about-failed")
+	}
 	if (
 		typeof postId === "number" &&
 		Number.isSafeInteger(postId) &&
@@ -236,7 +240,9 @@ async function readChannelDetails(
 				String(post.peerId.channelId) === channelId
 			)
 				postText = typeof post.message === "string" ? post.message : ""
-		} catch {}
+		} catch {
+			diagnose?.("channel-post-failed")
+		}
 	}
 	return { about, postText }
 }
@@ -332,6 +338,7 @@ export async function readPersonalChannel(
 						linked,
 						accessHash,
 						fullUser.personalChannelMessage,
+						extra?.diagnose,
 					)
 					channelAbout = details.about
 					channelPostText = details.postText

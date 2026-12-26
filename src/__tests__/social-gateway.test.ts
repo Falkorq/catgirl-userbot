@@ -1310,7 +1310,7 @@ it("removes comments from NSFW and VPN spam-bot channels without a model turn", 
 		assert.equal(history[0]?.action, "ban", title)
 		assert.equal(history[0]?.targetId, "17", title)
 		assert.equal(history[0]?.actorId, "yuki", title)
-		assert.match(history[0]?.reason ?? "", /привязанного канала|спам-бот/u, title)
+		assert.equal(history[0]?.reason, "18+ или спам-бот в привязанном канале", title)
 	}
 })
 
@@ -1330,16 +1330,16 @@ it("removes composite spam-bot comments with or without a benign channel and rec
 			calls: ["users.GetFullUser"],
 		},
 		{
-			label: "benign linked channel",
+			label: "benign linked channel with one common chat",
 			policy: {
 				banMarkedPersonalChannel: true,
 				markedChannelTitle: "Мой канал",
 				markedAuthorBio: "",
 				markedAuthorName: "Алиса",
-				markedAuthorCommonChats: 0,
+				markedAuthorCommonChats: 1,
 				markedAuthorPremium: false,
 			},
-			text: "Звучит мило",
+			text: "Ждать до 2027 года слишком долго.",
 			calls: ["users.GetFullUser", "channels.GetChannels"],
 		},
 	] as const) {
@@ -1393,6 +1393,30 @@ it("keeps normal and high-trust commenters on benign channels out of composite e
 				markedAuthorPremium: false,
 			},
 			text: "Юки, стоит смотреть?",
+		},
+		{
+			label: "benign linked channel generic praise with zero chats",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Алиса",
+				markedAuthorCommonChats: 0,
+				markedAuthorPremium: false,
+			},
+			text: "Юки, звучит мило",
+		},
+		{
+			label: "benign linked channel generic praise with one chat",
+			policy: {
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Полина",
+				markedAuthorCommonChats: 1,
+				markedAuthorPremium: false,
+			},
+			text: "Юки, классный постер",
 		},
 	] as const) {
 		const {
@@ -1685,7 +1709,10 @@ it("resolves a trusted DM complaint by the exact linked comment, never by name o
 	await inbound(7, "Почему ты не удаляешь рекламу у меня в чате")
 	assert.equal(sent[0], "скинь ссылку на коммент, гляну профиль автора")
 	await inbound(7, "https://t.me/c/1234567890/89")
-	assert.match(sent[1], /18\+ в названии привязанного канала/u)
+	assert.equal(
+		sent[1],
+		"сейчас вижу 18+ или спам-бота в привязанном канале, по ссылке только проверила",
+	)
 	await inbound(7, "Ну")
 	assert.equal(sent.length, 2)
 	await inbound(7, "проверь профиль https://t.me/c/1234567890/90")

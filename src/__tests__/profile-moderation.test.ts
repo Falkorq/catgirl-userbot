@@ -676,17 +676,17 @@ it("bans and removes composite spam-bot comments without a linked channel", asyn
 	}
 })
 
-it("bans composite bot comments with a benign linked channel and generic praise", async (t) => {
-	for (const [firstName, text] of [
-		["Элина", "Звучит мило"],
-		["Алиса", "Выглядит потрясающе"],
-		["Полина", "Классный постер"],
+it("bans composite bot comments with a benign linked channel and strong AI comment", async (t) => {
+	for (const [firstName, text, commonChatsCount] of [
+		["Элина", "Ждать до 2027 года слишком долго.", 1],
+		["Алиса", "Вот это ожидание будет долгим но интересным 2027 жди нас", 1],
+		["Полина", "Подождать до 2027 года", 0],
 	] as const) {
 		const f = fixture(t)
 		f.state.title = "Мой канал"
 		f.state.about = ""
 		f.state.firstName = firstName
-		f.state.commonChatsCount = 0
+		f.state.commonChatsCount = commonChatsCount
 		f.state.premium = false
 		assert.equal(
 			await f.review(f.input(101, "17", { message: text })),
@@ -766,6 +766,51 @@ it("keeps real users, active chatters and questions on the normal path", async (
 			"Звучит мило",
 		],
 		[
+			"benign linked channel generic praise with zero chats",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Мой канал"
+				f.state.about = ""
+				f.state.firstName = "Алиса"
+				f.state.commonChatsCount = 0
+				f.state.premium = false
+			},
+			"Звучит мило",
+		],
+		[
+			"benign linked channel generic praise with one chat",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Мой канал"
+				f.state.about = ""
+				f.state.firstName = "Полина"
+				f.state.commonChatsCount = 1
+				f.state.premium = false
+			},
+			"Классный постер",
+		],
+		[
+			"no channel strong AI comment with one common chat",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.linked = false
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.lastName = "Мартинова"
+				f.state.commonChatsCount = 1
+				f.state.premium = false
+			},
+			"Ждать до 2027 года слишком долго.",
+		],
+		[
+			"premium with linked channel and strong AI comment",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.title = "Мой канал"
+				f.state.about = ""
+				f.state.firstName = "Элина"
+				f.state.commonChatsCount = 0
+				f.state.premium = true
+			},
+			"Ждать до 2027 года слишком долго.",
+		],
+		[
 			"active chatter with linked channel",
 			(f: ReturnType<typeof fixture>) => {
 				f.state.title = "Airborne Crew"
@@ -836,11 +881,15 @@ it("degrades extra detail RPC failures to clear while keeping strong and composi
 	normal.state.title = "Мой канал"
 	normal.state.about = ""
 	normal.state.channelDetailsError = Error("network")
-	assert.equal(await normal.review(normal.input(101, "17", { message: "Спасибо" })), false)
+	const normalDiagnostics: string[] = []
+	const normalInput = normal.input(101, "17", { message: "Спасибо" })
+	normalInput.diagnose = (code) => normalDiagnostics.push(code)
+	assert.equal(await normal.review(normalInput), false)
 	assert.deepEqual(normal.bans, [])
 	assert.deepEqual(normal.deletes, [])
 	assert.equal(normal.profiles(), 1)
 	assert.ok(normal.calls.includes("channels.GetFullChannel"))
+	assert.deepEqual(normalDiagnostics, ["channel-about-failed", "clear"])
 
 	const strong = fixture(t)
 	strong.state.title = "ИИ РАЗДЕНЕТ 👀"
@@ -855,12 +904,18 @@ it("degrades extra detail RPC failures to clear while keeping strong and composi
 	composite.state.about = ""
 	composite.state.channelDetailsError = Error("network")
 	composite.state.firstName = "Элина"
-	composite.state.commonChatsCount = 0
+	composite.state.commonChatsCount = 1
 	composite.state.premium = false
-	assert.equal(await composite.review(composite.input(101, "17", { message: "Звучит мило" })), true)
+	const compositeDiagnostics: string[] = []
+	const compositeInput = composite.input(101, "17", {
+		message: "Ждать до 2027 года слишком долго.",
+	})
+	compositeInput.diagnose = (code) => compositeDiagnostics.push(code)
+	assert.equal(await composite.review(compositeInput), true)
 	assert.equal(composite.bans.length, 1)
 	assert.deepEqual(composite.deletes, [[chatId.slice(4), [101], true]])
 	assert.deepEqual(composite.sources, ["spam"])
+	assert.ok(compositeDiagnostics.includes("channel-about-failed"))
 })
 
 it("keeps comments from ordinary channels and normal 18+ bios on the normal path", async (t) => {

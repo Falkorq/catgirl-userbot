@@ -595,29 +595,32 @@ it("marks composite spam-bot profiles from verified comments and keeps real user
 		assert.deepEqual(sources, ["spam"], text)
 		assert.deepEqual(f.calls, ["resolve", "users.GetFullUser"], text)
 	}
-	for (const [firstName, text] of [
-		["Элина", "Звучит мило"],
-		["Алиса", "Выглядит потрясающе"],
-		["Полина", "Классный постер"],
+	for (const [firstName, commonChatsCount] of [
+		["Элина", 1],
+		["Алиса", 1],
+		["Полина", 0],
 	] as const) {
 		const f = fixture(t, "Мой канал")
-		f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+		f.state.profile.fullUser = full({ about: "", commonChatsCount })
 		f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName })]
 		const sources: string[] = []
 		assert.equal(
 			await f.read("17", {
 				bio: true,
-				comment: { chatId: commentChatId, message: commentMessage(text) },
+				comment: {
+					chatId: commentChatId,
+					message: commentMessage("Ждать до 2027 года слишком долго."),
+				},
 				onSource: (source) => sources.push(source),
 			}),
 			"marked",
-			`${firstName}: ${text}`,
+			`${firstName} / chats=${commonChatsCount}`,
 		)
-		assert.deepEqual(sources, ["spam"], `${firstName}: ${text}`)
+		assert.deepEqual(sources, ["spam"], `${firstName} / chats=${commonChatsCount}`)
 		assert.deepEqual(
 			f.calls,
 			["resolve", "users.GetFullUser", "channels.GetChannels", "channels.GetFullChannel"],
-			`${firstName}: ${text}`,
+			`${firstName} / chats=${commonChatsCount}`,
 		)
 	}
 
@@ -654,6 +657,37 @@ it("marks composite spam-bot profiles from verified comments and keeps real user
 				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
 			},
 			"Звучит мило",
+		],
+		[
+			"benign linked channel generic praise with zero chats",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Алиса" })]
+			},
+			"Звучит мило",
+		],
+		[
+			"benign linked channel generic praise with one chat",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({ about: "", commonChatsCount: 1 })
+				f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Полина" })]
+			},
+			"Классный постер",
+		],
+		[
+			"no channel strong AI comment with one common chat",
+			(f: ReturnType<typeof fixture>) => {
+				f.state.profile.fullUser = full({
+					about: "",
+					personalChannelId: undefined,
+					commonChatsCount: 1,
+				})
+				f.state.profile.users = [
+					user({ id: bigInt(18) }),
+					user({ firstName: "Элина", lastName: "Мартинова" }),
+				]
+			},
+			"Ждать до 2027 года слишком долго.",
 		],
 		[
 			"active chatter with linked channel",
@@ -718,7 +752,12 @@ it("degrades gracefully when extra channel detail or pinned post RPCs fail", asy
 	f.state.profile.fullUser = full({ about: "Мой блог" })
 	f.state.channelAbout = "ИИ РАЗДЕНЕТ 👀"
 	f.state.channelDetailsError = Object.assign(new Error("FLOOD_WAIT_15"), { seconds: 15 })
-	assert.equal(await f.read("17", { bio: true }), "clear")
+	const aboutDiagnostics: string[] = []
+	assert.equal(
+		await f.read("17", { bio: true, diagnose: (code) => aboutDiagnostics.push(code) }),
+		"clear",
+	)
+	assert.deepEqual(aboutDiagnostics, ["channel-about-failed"])
 	assert.deepEqual(f.calls, [
 		"resolve",
 		"users.GetFullUser",
@@ -735,7 +774,12 @@ it("degrades gracefully when extra channel detail or pinned post RPCs fail", asy
 		message: "твоя похотливая дырка",
 	})
 	post.state.channelPostError = Error("network")
-	assert.equal(await post.read("17", { bio: true }), "clear")
+	const postDiagnostics: string[] = []
+	assert.equal(
+		await post.read("17", { bio: true, diagnose: (code) => postDiagnostics.push(code) }),
+		"clear",
+	)
+	assert.deepEqual(postDiagnostics, ["channel-post-failed"])
 	assert.deepEqual(post.calls, [
 		"resolve",
 		"users.GetFullUser",
@@ -756,7 +800,7 @@ it("degrades gracefully when extra channel detail or pinned post RPCs fail", asy
 	assert.deepEqual(strong.calls, ["resolve", "users.GetFullUser", "channels.GetChannels"])
 
 	const composite = fixture(t, "Мой канал")
-	composite.state.profile.fullUser = full({ about: "", commonChatsCount: 0 })
+	composite.state.profile.fullUser = full({ about: "", commonChatsCount: 1 })
 	composite.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Элина" })]
 	composite.state.channelDetailsError = Error("network")
 	assert.equal(
@@ -764,7 +808,7 @@ it("degrades gracefully when extra channel detail or pinned post RPCs fail", asy
 			bio: true,
 			comment: {
 				chatId: commentChatId,
-				message: commentMessage("Звучит мило"),
+				message: commentMessage("Ждать до 2027 года слишком долго."),
 			},
 		}),
 		"marked",
@@ -794,7 +838,10 @@ it("degrades gracefully when extra channel detail or pinned post RPCs fail", asy
 	assert.equal(
 		await unknown.read("17", {
 			bio: true,
-			comment: { chatId: commentChatId, message: commentMessage("Звучит мило") },
+			comment: {
+				chatId: commentChatId,
+				message: commentMessage("Ждать до 2027 года слишком долго."),
+			},
 			onSource: (source) => unknownSources.push(source),
 		}),
 		"unknown",

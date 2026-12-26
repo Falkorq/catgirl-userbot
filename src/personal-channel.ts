@@ -1,7 +1,13 @@
 import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { peerCache, resolveHistoryPeer } from "./peer-cache.js"
-import { spamBotBio, spamBotChannel, spamBotProfile } from "./spam-bots.js"
+import {
+	type SpamBotProfileInput,
+	spamBotBio,
+	spamBotChannel,
+	spamBotJudgeCandidate,
+	spamBotProfile,
+} from "./spam-bots.js"
 
 type ChannelCheck = "marked" | "clear" | "unknown"
 
@@ -11,6 +17,7 @@ export type PersonalChannelExtra = {
 	comment?: { chatId: string; message: Api.Message }
 	bio?: boolean
 	avatar?: (user: Api.User) => Promise<ChannelCheck>
+	spamJudge?: (input: SpamBotProfileInput) => Promise<boolean>
 	onSource?: (source: PersonalChannelSource) => void
 	diagnose?: (code: string) => void
 }
@@ -358,7 +365,7 @@ export async function readPersonalChannel(
 		}
 	}
 	if (result === "clear" && extra?.comment) {
-		const composite = spamBotProfile({
+		const facts: SpamBotProfileInput = {
 			commentText: extra.comment.message.message,
 			firstName: author.firstName,
 			lastName: author.lastName,
@@ -372,10 +379,25 @@ export async function readPersonalChannel(
 			hasPhoto: author.photo instanceof Api.UserProfilePhoto || fullUser.personalPhoto != null,
 			personalPhoto: hasPersonalPhoto(author, fullUser),
 			linkedChannel,
-		})
-		if (composite) {
+		}
+		if (spamBotProfile(facts)) {
 			extra.onSource?.("spam")
 			return "marked"
+		}
+		// Deterministic rules stay first and win. The isolated judge only sees
+		// comments that pass the narrow candidate prefilter; any rejection or
+		// timeout is a clear verdict and never escapes to the caller.
+		if (extra.spamJudge && spamBotJudgeCandidate(facts)) {
+			let judged = false
+			try {
+				judged = (await extra.spamJudge(facts)) === true
+			} catch {
+				judged = false
+			}
+			if (judged) {
+				extra.onSource?.("spam")
+				return "marked"
+			}
 		}
 	}
 	if (!extra?.avatar) return result

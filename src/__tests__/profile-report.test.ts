@@ -5,6 +5,7 @@ import { Api, type TelegramClient, utils } from "telegram"
 import { createCommentThreadDetector } from "../comment-thread.js"
 import { peerCache } from "../peer-cache.js"
 import { createProfileReports, inspectReportedComment } from "../profile-report.js"
+import type { SpamBotProfileInput } from "../spam-bots.js"
 
 const ref = { chatId: "-1001234567890", replyTo: 89, confirmed: false }
 const url = "https://t.me/c/1234567890/89"
@@ -129,7 +130,7 @@ function fixture(t: TestContext) {
 			})
 		},
 	} as unknown as TelegramClient
-	const inspect = () =>
+	const inspect = (spamJudge?: (input: SpamBotProfileInput) => Promise<boolean>) =>
 		inspectReportedComment({
 			ref,
 			accountId,
@@ -139,6 +140,7 @@ function fixture(t: TestContext) {
 			inDiscussion: createCommentThreadDetector(),
 			avatar: async () => "unknown",
 			timeoutMs: 100,
+			...(spamJudge ? { spamJudge } : {}),
 		})
 	return { state, m, inspect }
 }
@@ -214,4 +216,55 @@ it("reports a composite spam-bot comment as a spam bot rather than 18+ without a
 	// A normal reply from the same low-trust profile stays clear.
 	m.message = "Спасибо"
 	assert.match(await inspect(), /не вижу/u)
+})
+
+it("reports a judge-positive candidate comment as a spam bot without a sanction and judge-negative as clear", async (t) => {
+	const { inspect, state, m } = fixture(t)
+	state.about = "обычный блог"
+	state.firstName = "Алиса"
+	state.commonChatsCount = 1
+	state.premium = false
+	m.message = "Звучит мило"
+	const judged: SpamBotProfileInput[] = []
+	const result = await inspect(async (input) => {
+		judged.push(input)
+		return true
+	})
+	assert.match(result, /похожи на спам-бота/u)
+	assert.match(result, /по ссылке только проверила/u)
+	assert.doesNotMatch(result, /18\+|забан|удалил/u)
+	assert.equal(judged.length, 1)
+	assert.equal(judged[0]?.commentText, "Звучит мило")
+	assert.equal(judged[0]?.firstName, "Алиса")
+	assert.equal(judged[0]?.linkedChannel, false)
+	assert.equal(state.profile, 1)
+	assert.equal(state.reads, 2)
+
+	// The same deterministic-miss candidate stays clear when the judge says no.
+	let calls = 0
+	const clear = await inspect(async () => {
+		calls++
+		return false
+	})
+	assert.match(clear, /не вижу/u)
+	assert.doesNotMatch(clear, /спам-бот/u)
+	assert.equal(calls, 1)
+
+	// Ordinary short chat never asks the judge, even if it would return true.
+	m.message = "Спасибо"
+	let nonCandidateCalls = 0
+	const thanks = await inspect(async () => {
+		nonCandidateCalls++
+		return true
+	})
+	assert.match(thanks, /не вижу/u)
+	assert.equal(nonCandidateCalls, 0)
+
+	// A failing judge stays clear and never throws.
+	m.message = "Звучит мило"
+	const failed = await inspect(async () => {
+		throw Error("judge down")
+	})
+	assert.match(failed, /не вижу/u)
+	assert.doesNotMatch(failed, /спам-бот/u)
 })

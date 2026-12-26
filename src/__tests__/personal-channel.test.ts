@@ -4,6 +4,7 @@ import bigInt from "big-integer"
 import { Api, type TelegramClient } from "telegram"
 import { peerCache } from "../peer-cache.js"
 import { markedTitle, type PersonalChannelExtra, readPersonalChannel } from "../personal-channel.js"
+import type { SpamBotProfileInput } from "../spam-bots.js"
 
 const id = bigInt(17)
 const linkedId = bigInt("9000000102")
@@ -745,6 +746,195 @@ it("marks composite spam-bot profiles from verified comments and keeps real user
 		}),
 		"unknown",
 	)
+})
+
+it("asks the isolated spam judge only for candidate comments and marks judge positives as spam", async (t) => {
+	const candidateProfile = (f: ReturnType<typeof fixture>) => {
+		f.state.profile.fullUser = full({ about: "", commonChatsCount: 1 })
+		f.state.profile.users = [user({ id: bigInt(18) }), user({ firstName: "Алиса" })]
+	}
+	const readComment = (
+		f: ReturnType<typeof fixture>,
+		text: string,
+		spamJudge?: (input: SpamBotProfileInput) => Promise<boolean>,
+		sources: string[] = [],
+	) =>
+		f.read("17", {
+			bio: true,
+			comment: { chatId: commentChatId, message: commentMessage(text) },
+			spamJudge,
+			onSource: (source) => sources.push(source),
+		})
+
+	// Deterministic rules miss (generic praise scores 1), judge true marks as spam.
+	{
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		const sources: string[] = []
+		const judged: SpamBotProfileInput[] = []
+		const result = await readComment(
+			f,
+			"Звучит мило",
+			async (input) => {
+				judged.push(input)
+				return true
+			},
+			sources,
+		)
+		assert.equal(result, "marked")
+		assert.deepEqual(sources, ["spam"])
+		assert.deepEqual(judged, [
+			{
+				commentText: "Звучит мило",
+				firstName: "Алиса",
+				lastName: undefined,
+				username: "member",
+				bio: "",
+				channelTitle: "Мой канал",
+				channelAbout: "",
+				channelPostText: "",
+				commonChatsCount: 1,
+				premium: false,
+				hasPhoto: false,
+				personalPhoto: false,
+				linkedChannel: true,
+			},
+		])
+		assert.deepEqual(f.calls, [
+			"resolve",
+			"users.GetFullUser",
+			"channels.GetChannels",
+			"channels.GetFullChannel",
+		])
+	}
+
+	// Judge false leaves the same candidate clear and keeps existing behavior.
+	{
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		const sources: string[] = []
+		let calls = 0
+		assert.equal(
+			await readComment(
+				f,
+				"Звучит мило",
+				async () => {
+					calls++
+					return false
+				},
+				sources,
+			),
+			"clear",
+		)
+		assert.equal(calls, 1)
+		assert.deepEqual(sources, [])
+	}
+
+	// Ordinary short chat is not a candidate: the judge is never called.
+	{
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		const sources: string[] = []
+		let calls = 0
+		assert.equal(
+			await readComment(
+				f,
+				"Спасибо",
+				async () => {
+					calls++
+					return true
+				},
+				sources,
+			),
+			"clear",
+		)
+		assert.equal(calls, 0)
+		assert.deepEqual(sources, [])
+	}
+
+	// Without a judge callback the existing clear result is unchanged.
+	{
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		const sources: string[] = []
+		assert.equal(await readComment(f, "Звучит мило", undefined, sources), "clear")
+		assert.deepEqual(sources, [])
+	}
+
+	// Judge errors, timeouts and non-boolean truthy results are clear, never thrown.
+	for (const [label, judge] of [
+		["reject", async () => Promise.reject(Error("judge exploded"))],
+		[
+			"timeout",
+			async () => {
+				await new Promise((resolve) => setTimeout(resolve, 10))
+				throw new DOMException("timed out", "TimeoutError")
+			},
+		],
+		["truthy non-boolean", async () => "yes" as unknown as boolean],
+	] as const) {
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		const sources: string[] = []
+		let calls = 0
+		const result = await readComment(
+			f,
+			"Звучит мило",
+			async (input) => {
+				calls++
+				return await judge(input)
+			},
+			sources,
+		)
+		assert.equal(result, "clear", label)
+		assert.equal(calls, 1, label)
+		assert.deepEqual(sources, [], label)
+	}
+
+	// Deterministic strong match returns before the judge is ever considered.
+	{
+		const f = fixture(t, "ИИ РАЗДЕНЕТ 👀")
+		candidateProfile(f)
+		const sources: string[] = []
+		let calls = 0
+		assert.equal(
+			await readComment(
+				f,
+				"Звучит мило",
+				async () => {
+					calls++
+					return true
+				},
+				sources,
+			),
+			"marked",
+		)
+		assert.equal(calls, 0)
+		assert.deepEqual(sources, ["channel"])
+	}
+
+	// An unknown channel check never falls through to the judge.
+	{
+		const f = fixture(t, "Мой канал")
+		candidateProfile(f)
+		f.state.refreshed = new Api.messages.Chats({ chats: [channel("Другое название")] })
+		const sources: string[] = []
+		let calls = 0
+		assert.equal(
+			await readComment(
+				f,
+				"Звучит мило",
+				async () => {
+					calls++
+					return true
+				},
+				sources,
+			),
+			"unknown",
+		)
+		assert.equal(calls, 0)
+		assert.deepEqual(sources, [])
+	}
 })
 
 it("degrades gracefully when extra channel detail or pinned post RPCs fail", async (t) => {

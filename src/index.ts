@@ -380,6 +380,7 @@ import {
 	reviewPrompt,
 	staffPrompt,
 } from "./social-turn.js"
+import type { SpamBotProfileInput } from "./spam-bots.js"
 import { type CleanupResult, createSpamCleanup, moderationOptIn } from "./spam-cleanup.js"
 import {
 	type CleanupOrder,
@@ -387,6 +388,7 @@ import {
 	createCleanupOrders,
 	isCleanupOrder,
 } from "./spam-followup.js"
+import { judgeSpamBot } from "./spam-judge.js"
 import { resolveStaffBanAnchor } from "./staff-ban-anchor.js"
 import {
 	applyStateDecay,
@@ -6109,6 +6111,21 @@ export const createGatewayAdapter = (
 				const data = await loadAvatarPhoto(client, user)
 				return data ? runAvatarMarker(data) : ("unknown" as const)
 			}
+			// Isolated spam-bot judge: a separate direct runtime.llm.complete call
+			// (reasoning off, 90 max tokens, 4s hard timeout, JSON only) with no Yuki
+			// history, persona, conversation or tools. Only suspicious candidate
+			// comments reach it after deterministic rules miss, so other messages and
+			// chats are never blocked by its wait. It never throws to callers.
+			const spamJudge = async (input: SpamBotProfileInput) => {
+				try {
+					if (combinedSignal.aborted) return false
+					const runtime = getRuntime()
+					if (!runtime.llm) return false
+					return await judgeSpamBot(runtime, input, combinedSignal)
+				} catch {
+					return false
+				}
+			}
 			const profileCounts = new Map<string, number>()
 			let lastProfileLog = 0
 			const profileOutcome = (code: string) => {
@@ -6219,6 +6236,7 @@ export const createGatewayAdapter = (
 											: "18+ или спам-бот в привязанном канале",
 						),
 					avatarMarker,
+					spamJudge,
 					diagnose: profileOutcome,
 				})
 			}
@@ -8110,6 +8128,7 @@ export const createGatewayAdapter = (
 											inDiscussion,
 											allowed: allowedReport,
 											avatar: avatarMarker,
+											spamJudge,
 											channelId: config.groups[linkRef.chatId]?.autoCommentChannelId,
 										})
 									: "в этой группе проверка профилей мне недоступна"
@@ -9872,10 +9891,12 @@ export const createGatewayAdapter = (
 					if (last && isGroupPeer(last)) {
 						const chatId = String(last.chatId)
 						if (config.groups[chatId]?.banMarkedPersonalChannel === true) {
-							let handled = false
-							for (const m of messages)
-								if (await reviewComment(chatId, String(m.senderId), m)) handled = true
-							if (handled) return checkpointInbound(chatId, messages)
+							// Review comments in parallel so one candidate waiting on the
+							// isolated judge (<= 4s) does not serialize the rest of a batch.
+							const reviewed = await Promise.all(
+								messages.map((m) => reviewComment(chatId, String(m.senderId), m)),
+							)
+							if (reviewed.some(Boolean)) return checkpointInbound(chatId, messages)
 						}
 					}
 					await handleInbound(messages, true)

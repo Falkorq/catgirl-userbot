@@ -4,6 +4,7 @@ import {
 	spamBotBio,
 	spamBotChannel,
 	spamBotCommentScore,
+	spamBotJudgeCandidate,
 	spamBotNameScore,
 	spamBotProfile,
 } from "../spam-bots.js"
@@ -600,6 +601,198 @@ describe("composite spam-bot profile classifier", () => {
 			],
 		] as const) {
 			assert.equal(spamBotProfile(input), false, label)
+		}
+	})
+})
+
+describe("spam-bot judge candidate prefilter", () => {
+	const benignChannel = {
+		linkedChannel: true,
+		channelTitle: "Мой канал",
+		channelAbout: "Заметки о сериалах",
+		commonChatsCount: 1,
+		premium: false,
+	} as const
+
+	it("selects strong AI comments, template praise and short generic compliments", () => {
+		for (const [label, input] of [
+			[
+				"strong anticipation",
+				{
+					commentText: "Ждать до 2027 года слишком долго.",
+					firstName: "Алиса",
+					linkedChannel: false,
+					commonChatsCount: 1,
+					premium: false,
+				},
+			],
+			["template praise", { commentText: "Звучит мило" }],
+			["generic praise with bot-style name", { commentText: "Очень красиво!", firstName: "Алиса" }],
+			[
+				"short generic praise on benign linked channel",
+				{ commentText: "Звучит мило", firstName: "Алиса", ...benignChannel },
+			],
+			[
+				"generic anticipation with stylized name",
+				{ commentText: "Какой чудесный постер, жду", firstName: "_BeStVoRgJi_" },
+			],
+			[
+				"seven-word generic praise on benign linked channel",
+				{
+					commentText: "Какая прекрасная работа, обязательно посмотрю новую серию",
+					firstName: "Алиса",
+					...benignChannel,
+				},
+			],
+			[
+				"generic praise without channel",
+				{
+					commentText: "Очень мило и красиво",
+					firstName: "Алиса",
+					commonChatsCount: 1,
+					premium: false,
+				},
+			],
+		] as const) {
+			assert.equal(spamBotProfile(input), false, `${label}: deterministic rules stay clear`)
+			assert.equal(spamBotJudgeCandidate(input), true, label)
+		}
+	})
+
+	it("selects a short comment on a linked profile with soft promo vocabulary", () => {
+		for (const input of [
+			{
+				commentText: "Спасибо",
+				linkedChannel: true,
+				channelTitle: "Промокоды и скидки",
+				commonChatsCount: 1,
+				premium: false,
+			},
+			{
+				commentText: "Спасибо",
+				linkedChannel: true,
+				channelTitle: "Мой канал",
+				channelAbout: "Бесплатный заработок онлайн",
+				commonChatsCount: 1,
+				premium: false,
+			},
+			{
+				commentText: "Спасибо",
+				linkedChannel: true,
+				channelTitle: "Мой канал",
+				channelPostText: "Заработок онлайн, пишите в лс",
+				commonChatsCount: 1,
+				premium: false,
+			},
+			{
+				commentText: "Спасибо",
+				linkedChannel: true,
+				channelTitle: "Мой канал",
+				bio: "промокод в лс",
+				commonChatsCount: 1,
+				premium: false,
+			},
+		] as const) {
+			assert.equal(spamBotProfile(input), false, JSON.stringify(input))
+			assert.equal(spamBotJudgeCandidate(input), true, JSON.stringify(input))
+		}
+	})
+
+	it("keeps ordinary short chat, questions, concrete remarks and long comments out", () => {
+		for (const [label, input] of [
+			["thanks", { commentText: "Спасибо", firstName: "Алиса", ...benignChannel }],
+			["greeting", { commentText: "Привет", firstName: "Элина", ...benignChannel }],
+			["question", { commentText: "Ебат так быстро?", firstName: "Rocky209", ...benignChannel }],
+			["zayki", { commentText: "Зайки", firstName: "Элина", ...benignChannel }],
+			["uraa", { commentText: "Ураа", firstName: "Алиса", ...benignChannel }],
+			[
+				"concrete remark",
+				{ commentText: "О комменты добавили", firstName: "Алиса", ...benignChannel },
+			],
+			[
+				"concrete art remark",
+				{ commentText: "Мне понравилась рисовка", firstName: "Элина", ...benignChannel },
+			],
+			[
+				"ordinary chat",
+				{ commentText: "Я был на море в Сочи", firstName: "Алиса", ...benignChannel },
+			],
+			[
+				"thanks on normal channel with a link in bio",
+				{
+					commentText: "Спасибо",
+					firstName: "Eliss",
+					linkedChannel: true,
+					channelTitle: "VPN обзор",
+					channelAbout: "Обзоры VPN. Пишите @admin",
+					bio: "VPN, t.me/x",
+					commonChatsCount: 0,
+					premium: false,
+				},
+			],
+			["question about praise", { commentText: "Почему так красиво?", firstName: "Алиса" }],
+			["question about watching", { commentText: "Стоит смотреть?", firstName: "Элина" }],
+			["question when", { commentText: "Когда выйдет?", firstName: "Элина" }],
+			[
+				"long substantive comment",
+				{
+					commentText:
+						"Мне очень понравилась новая рисовка, особенно свет и глаза персонажа, обязательно посмотрю серию в выходные вместе с друзьями",
+					firstName: "Алиса",
+					...benignChannel,
+				},
+			],
+			[
+				"long substantive comment without channel",
+				{
+					commentText:
+						"Давно жду продолжения этой арки, в манге момент с поездом был намного сильнее и эмоциональнее",
+					firstName: "Элина",
+				},
+			],
+			[
+				"nine-plus-word comment with a praise word",
+				{
+					commentText:
+						"Очень красивая рисовка и музыка, но сюжет в этой серии мне показался скучноватым",
+					firstName: "Алиса",
+					...benignChannel,
+				},
+			],
+		] as const) {
+			assert.equal(spamBotProfile(input), false, label)
+			assert.equal(spamBotJudgeCandidate(input), false, label)
+		}
+	})
+
+	it("never selects profile-only inputs or comments already marked deterministically", () => {
+		for (const input of [
+			{},
+			{ commentText: "", firstName: "Алиса", ...benignChannel },
+			{ commentText: "   ", firstName: "Элина" },
+			{
+				commentText: undefined,
+				firstName: "Элина",
+				linkedChannel: true,
+				channelTitle: "ИИ РАЗДЕНЕТ 👀",
+			},
+			{
+				commentText: "Ждать до 2027 года слишком долго.",
+				firstName: "Элина",
+				commonChatsCount: 0,
+				premium: false,
+			},
+			{
+				commentText: "Звучит мило",
+				linkedChannel: true,
+				channelTitle: "ИИ РАЗДЕНЕТ 👀",
+			},
+			{
+				commentText: "Звучит мило",
+				bio: "твоя похотливая дырка",
+			},
+		] as const) {
+			assert.equal(spamBotJudgeCandidate(input), false, JSON.stringify(input))
 		}
 	})
 })

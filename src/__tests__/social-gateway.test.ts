@@ -25,6 +25,7 @@ import { moderationTurn } from "../moderation-turn.js"
 import { askReviewTarget } from "../reply-offers.js"
 import { guardResearchTool } from "../research-helper.js"
 import { openSocialMemory } from "../social-memory.js"
+import type { SpamBotProfileInput } from "../spam-bots.js"
 import { drawings } from "../sticker-drawings.js"
 
 const group = "-42"
@@ -103,6 +104,9 @@ type RoomPolicy = {
 	crocodileAdmins?: number[]
 }
 
+type JudgeIntent = { spam_bot: boolean; confidence?: number; reason?: string }
+type SpamJudgeBehavior = (facts: SpamBotProfileInput) => JudgeIntent | Promise<JudgeIntent>
+
 async function start(
 	t: TestContext,
 	allowFrom = ["7", "8", "9"],
@@ -124,6 +128,7 @@ async function start(
 		| "staff"
 		| { trigger: string; gate: Promise<void>; detached?: boolean; staleOnce?: boolean } = false,
 	roomPolicy: RoomPolicy = {},
+	spamJudge?: SpamJudgeBehavior,
 ) {
 	const cleanSpamAfterBan = Boolean(spamScenario)
 	let inBanList = spamScenario === true
@@ -636,7 +641,40 @@ async function start(
 		disconnect: async () => {},
 		destroy: async () => {},
 	} as unknown as TelegramClient
+	const judgeRequests: SpamBotProfileInput[] = []
+	const judgeOptions: Record<string, unknown>[] = []
 	const guess: PluginRuntime["llm"]["complete"] = async (request) => {
+		if (request.purpose === "yuki-spam-bot-judge") {
+			const facts = JSON.parse(request.messages[0].content) as SpamBotProfileInput
+			const options = request as typeof request & { responseFormat?: unknown; model?: string }
+			judgeRequests.push(facts)
+			judgeOptions.push({
+				agentId: request.agentId,
+				reasoning: request.reasoning,
+				responseFormat: options.responseFormat,
+				maxTokens: request.maxTokens,
+				temperature: request.temperature,
+				systemPrompt: request.systemPrompt,
+				messageCount: request.messages.length,
+				model: options.model,
+				signal: request.signal instanceof AbortSignal,
+			})
+			const intent = (await spamJudge?.(facts)) ?? {
+				spam_bot: false,
+				confidence: 0.2,
+				reason: "no test judge configured",
+			}
+			return {
+				agentId: "userbot",
+				provider: "opencode-go",
+				model: "deepseek-v4.1-flash",
+				execution: { mode: "direct-provider", owner: { kind: "provider", id: "opencode-go" } },
+				text: JSON.stringify(intent),
+				usage: {},
+				stopReason: "stop",
+				audit: { caller: { kind: "plugin" } },
+			}
+		}
 		if (roomPolicy.publicationTest) {
 			assert.equal(request.purpose, "yuki-requested-publication")
 			return {
@@ -666,7 +704,7 @@ async function start(
 	}
 	setTelegramUserbotRuntime({
 		config: { current: () => cfg },
-		...(crocodile || roomPolicy.publicationTest ? { llm: { complete: guess } } : {}),
+		...(crocodile || roomPolicy.publicationTest || spamJudge ? { llm: { complete: guess } } : {}),
 		channel: {
 			media: {
 				saveMediaBuffer: async (
@@ -1038,6 +1076,8 @@ async function start(
 		leaderCallbacks,
 		buttonReads,
 		gamePrompts,
+		judgeRequests,
+		judgeOptions,
 		workspace,
 	}
 }
@@ -1159,7 +1199,12 @@ function startDiscussion(t: TestContext, enabled = true, pacing = false) {
 	return start(t, ["7"], true, false, 0, undefined, false, pacing, 0, enabled)
 }
 
-function startModeratedDiscussion(t: TestContext, policy: RoomPolicy, memory = false) {
+function startModeratedDiscussion(
+	t: TestContext,
+	policy: RoomPolicy,
+	memory = false,
+	spamJudge?: SpamJudgeBehavior,
+) {
 	return start(
 		t,
 		["7", "8", "9"],
@@ -1178,6 +1223,7 @@ function startModeratedDiscussion(t: TestContext, policy: RoomPolicy, memory = f
 		false,
 		"staff",
 		policy,
+		spamJudge,
 	)
 }
 
@@ -1464,6 +1510,199 @@ it("keeps normal and high-trust commenters on benign channels out of composite e
 		assert.equal(rows?.has(id), true, scenario.label)
 		assert.equal(turns.length, 1, scenario.label)
 		assert.deepEqual((await moderationStore()).history, [], scenario.label)
+	}
+})
+
+it("bans a deterministic-miss candidate comment only when the isolated spam judge returns true", async (t) => {
+	const policy: RoomPolicy = {
+		banMarkedPersonalChannel: true,
+		markedChannelTitle: "Мой канал",
+		markedAuthorBio: "",
+		markedAuthorName: "Алиса",
+		markedAuthorCommonChats: 1,
+		markedAuthorPremium: false,
+	}
+	const f = await startModeratedDiscussion(t, policy, false, async () => ({
+		spam_bot: true,
+		confidence: 0.92,
+		reason: "generic praise",
+	}))
+	const id = await f.push(17, "Звучит мило", replyTo(70))
+	await f.checkpoint(id)
+	assert.deepEqual(f.profileCalls, ["users.GetFullUser", "channels.GetChannels"])
+	assert.equal(f.judgeRequests.length, 1)
+	const facts = f.judgeRequests[0]!
+	assert.equal(facts.commentText, "Звучит мило")
+	assert.equal(facts.firstName, "Алиса")
+	assert.equal(facts.lastName, "")
+	assert.equal(facts.bio, "")
+	assert.equal(facts.channelTitle, "Мой канал")
+	assert.equal(facts.channelAbout, "")
+	assert.equal(facts.channelPostText, "")
+	assert.equal(facts.linkedChannel, true)
+	assert.equal(facts.commonChatsCount, 1)
+	assert.equal(facts.premium, false)
+	assert.equal(facts.hasPhoto, false)
+	assert.equal(facts.personalPhoto, false)
+	const options = f.judgeOptions[0]!
+	assert.equal(options.agentId, "userbot")
+	assert.equal(options.reasoning, "off")
+	assert.deepEqual(options.responseFormat, { type: "json_object" })
+	assert.equal(options.maxTokens, 90)
+	assert.equal(options.temperature, 0.1)
+	assert.equal(options.messageCount, 1)
+	assert.equal(options.model, undefined)
+	assert.equal(options.signal, true)
+	assert.equal(typeof options.systemPrompt, "string")
+	assert.deepEqual(f.staffActions, ["ban", `delete ${id}`])
+	assert.deepEqual(f.deletions, [id])
+	assert.equal(f.rows?.has(id), false)
+	assert.equal(f.rows?.has(70), true)
+	assert.deepEqual(f.turns, [])
+	const history = (await f.moderationStore()).history
+	assert.equal(history[0]?.action, "ban")
+	assert.equal(history[0]?.targetId, "17")
+	assert.equal(history[0]?.actorId, "yuki")
+	assert.equal(history[0]?.reason, "профиль и комментарий похожи на спам-бота")
+})
+
+it("does not act on candidate comments when the isolated judge is unsure, negative or fails", async (t) => {
+	const policy: RoomPolicy = {
+		banMarkedPersonalChannel: true,
+		markedChannelTitle: "Мой канал",
+		markedAuthorBio: "",
+		markedAuthorName: "Алиса",
+		markedAuthorCommonChats: 1,
+		markedAuthorPremium: false,
+	}
+	for (const [label, judge] of [
+		["low confidence", async () => ({ spam_bot: true, confidence: 0.79 })],
+		["negative verdict", async () => ({ spam_bot: false, confidence: 0.95 })],
+		[
+			"provider error",
+			async () => {
+				throw Error("judge down")
+			},
+		],
+	] as const) {
+		const f = await startModeratedDiscussion(t, policy, false, judge)
+		const id = await f.push(17, "Юки, звучит мило", replyTo(70))
+		await f.checkpoint(id)
+		assert.equal(f.judgeRequests.length, 1, label)
+		assert.deepEqual(f.profileCalls, ["users.GetFullUser", "channels.GetChannels"], label)
+		assert.deepEqual(f.staffActions, [], label)
+		assert.deepEqual(f.deletions, [], label)
+		assert.equal(f.rows?.has(id), true, label)
+		assert.equal(f.turns.length, 1, label)
+		assert.deepEqual((await f.moderationStore()).history, [], label)
+	}
+})
+
+it("never calls the isolated judge for deterministic matches or non-candidate comments", async (t) => {
+	{
+		const f = await startModeratedDiscussion(
+			t,
+			{
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "ИИ РАЗДЕНЕТ 👀",
+				markedAuthorBio: "Эксперт в своей области. Делюсь практическим опытом.",
+			},
+			false,
+			async () => ({ spam_bot: true, confidence: 0.99 }),
+		)
+		const id = await f.push(17, "Звучит мило", replyTo(70))
+		await f.checkpoint(id)
+		assert.equal(f.judgeRequests.length, 0)
+		assert.deepEqual(f.staffActions, ["ban", `delete ${id}`])
+		const history = (await f.moderationStore()).history
+		assert.equal(history[0]?.reason, "18+ или спам-бот в привязанном канале")
+	}
+	{
+		const f = await startModeratedDiscussion(
+			t,
+			{
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Алиса",
+				markedAuthorCommonChats: 1,
+				markedAuthorPremium: false,
+			},
+			false,
+			async () => ({ spam_bot: true, confidence: 0.99 }),
+		)
+		const id = await f.push(17, "Юки, спасибо", replyTo(70))
+		await f.checkpoint(id)
+		assert.equal(f.judgeRequests.length, 0)
+		assert.deepEqual(f.staffActions, [])
+		assert.deepEqual(f.deletions, [])
+		assert.equal(f.rows?.has(id), true)
+		assert.equal(f.turns.length, 1)
+	}
+})
+
+it("passes the isolated judge to a staff report and reports judge-positive comments as spam bots", async (t) => {
+	for (const [verdict, expected, forbidden] of [
+		[true, /похожи на спам-бота/u, /18\+|забан|удалил/u],
+		[false, /не вижу/u, /спам-бот|забан|удалил/u],
+	] as const) {
+		const f = await start(
+			t,
+			["7"],
+			true,
+			true,
+			0,
+			undefined,
+			false,
+			false,
+			1,
+			true,
+			false,
+			false,
+			false,
+			false,
+			false,
+			"staff",
+			{
+				banMarkedPersonalChannel: true,
+				markedChannelTitle: "Мой канал",
+				markedAuthorBio: "",
+				markedAuthorName: "Алиса",
+				markedAuthorCommonChats: 1,
+				markedAuthorPremium: false,
+			},
+			async () => ({
+				spam_bot: verdict,
+				confidence: verdict ? 0.93 : 0.05,
+				reason: "test",
+			}),
+		)
+		const root = f.rows!.get(70)!
+		f.rows!.set(
+			89,
+			new Api.Message({
+				id: 89,
+				date: root.date,
+				peerId: root.peerId,
+				fromId: new Api.PeerUser({ userId: bigInt(17) }),
+				message: "Звучит мило",
+				replyTo: new Api.MessageReplyHeader({ replyToMsgId: 70 }),
+			}),
+		)
+		await f.inbound(7, "Почему ты не удаляешь рекламу у меня в чате")
+		assert.equal(f.sent[0], "скинь ссылку на коммент, гляну профиль автора")
+		await f.inbound(7, "https://t.me/c/1234567890/89")
+		assert.match(f.sent[1] ?? "", expected)
+		assert.doesNotMatch(f.sent[1] ?? "", forbidden)
+		assert.equal(f.judgeRequests.length, 1)
+		assert.equal(f.judgeRequests[0]?.commentText, "Звучит мило")
+		assert.equal(f.judgeRequests[0]?.firstName, "Алиса")
+		assert.equal(f.judgeRequests[0]?.channelTitle, "Мой канал")
+		assert.equal(f.judgeRequests[0]?.linkedChannel, true)
+		assert.deepEqual(f.staffActions, [])
+		assert.deepEqual(f.deletions, [])
+		assert.deepEqual(f.checkedBans, [])
+		assert.equal(f.turns.length, 0)
 	}
 })
 

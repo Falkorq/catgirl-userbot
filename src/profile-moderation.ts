@@ -4,6 +4,7 @@ import { localReplyId } from "./inbound-turns.js"
 import { classifyProtectedTarget } from "./moderation.js"
 import { resolveHistoryPeer } from "./peer-cache.js"
 import { type PersonalChannelSource, readPersonalChannel } from "./personal-channel.js"
+import type { SpamBotProfileInput } from "./spam-bots.js"
 import { type CleanupResult, type createSpamCleanup, moderationOptIn } from "./spam-cleanup.js"
 
 export function profilePolicy(cfg: PluginConfig, chat: string, sender: string) {
@@ -55,6 +56,7 @@ type Review = {
 		source?: PersonalChannelSource,
 	) => Promise<void>
 	avatarMarker?: (user: Api.User) => Promise<"marked" | "clear" | "unknown">
+	spamJudge?: (input: SpamBotProfileInput) => Promise<boolean>
 	diagnose?: (code: string) => void
 }
 
@@ -159,10 +161,12 @@ export function createProfileModerator(now = Date.now) {
 		try {
 			if (!valid() || !spam.matches(chatId, senderId, m)) return false
 			let evidence: PersonalChannelSource | undefined
+			const spamJudge = p.spamJudge
 			const verdict = await readPersonalChannel(client, accountId, senderId, {
 				comment: { chatId, message: m },
 				bio: true,
 				avatar: p.avatarMarker,
+				spamJudge: spamJudge ? async (input) => (valid() ? spamJudge(input) : false) : undefined,
 				diagnose: p.diagnose,
 				onSource: (source) => {
 					evidence = source

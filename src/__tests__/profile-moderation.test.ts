@@ -5,6 +5,7 @@ import { Api, type TelegramClient } from "telegram"
 import { resolveConfig } from "../config.js"
 import { peerCache } from "../peer-cache.js"
 import { createProfileModerator, profilePolicy } from "../profile-moderation.js"
+import type { SpamBotProfileInput } from "../spam-bots.js"
 import { createSpamCleanup } from "../spam-cleanup.js"
 
 const start = Date.UTC(2026, 0, 1)
@@ -891,6 +892,200 @@ it("bans composite bot comments with a benign linked channel and strong AI comme
 		)
 		assert.deepEqual(f.sources, ["spam"], `${firstName}: ${text}`)
 		assert.ok(f.calls.includes("channels.GetFullChannel"), `${firstName}: ${text}`)
+	}
+})
+
+it("uses the isolated judge only for candidate comments and bans only when it returns true", async (t) => {
+	const prepare = (f: ReturnType<typeof fixture>) => {
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.firstName = "Алиса"
+		f.state.commonChatsCount = 1
+		f.state.premium = false
+	}
+	for (const verdict of [true, false]) {
+		const f = fixture(t)
+		prepare(f)
+		const judged: SpamBotProfileInput[] = []
+		const diagnostics: string[] = []
+		const review = {
+			...f.input(101, "17", { message: "Звучит мило" }),
+			spamJudge: async (input: SpamBotProfileInput) => {
+				judged.push(input)
+				return verdict
+			},
+			diagnose: (code: string) => diagnostics.push(code),
+		}
+		assert.equal(await f.review(review), verdict, `verdict=${verdict}`)
+		assert.equal(judged.length, 1, `verdict=${verdict}`)
+		assert.equal(judged[0]?.commentText, "Звучит мило")
+		assert.equal(judged[0]?.firstName, "Алиса")
+		assert.equal(judged[0]?.channelTitle, "Мой канал")
+		assert.equal(judged[0]?.linkedChannel, true)
+		assert.equal(judged[0]?.commonChatsCount, 1)
+		assert.equal(judged[0]?.premium, false)
+		if (verdict) {
+			assert.equal(f.bans.length, 1)
+			assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]])
+			assert.deepEqual(f.records, [
+				["ban", 101],
+				["delete", 101],
+			])
+			assert.deepEqual(f.sources, ["spam"])
+			assert.deepEqual(diagnostics, ["ban-confirmed"])
+			assert.equal(f.current.has(101), false)
+		} else {
+			assert.deepEqual(f.bans, [])
+			assert.deepEqual(f.deletes, [])
+			assert.deepEqual(f.records, [])
+			assert.deepEqual(f.sources, [])
+			assert.deepEqual(diagnostics, ["clear"])
+			assert.equal(f.current.has(101), true)
+		}
+	}
+
+	// Non-candidate ordinary chat never calls the judge.
+	{
+		const f = fixture(t)
+		prepare(f)
+		let calls = 0
+		assert.equal(
+			await f.review({
+				...f.input(101, "17", { message: "Спасибо" }),
+				spamJudge: async () => {
+					calls++
+					return true
+				},
+			}),
+			false,
+		)
+		assert.equal(calls, 0)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+	}
+
+	// Judge failures and lost permission during the profile read stay clear.
+	{
+		const f = fixture(t)
+		prepare(f)
+		assert.equal(
+			await f.review({
+				...f.input(101, "17", { message: "Звучит мило" }),
+				spamJudge: async () => {
+					throw Error("judge failed")
+				},
+			}),
+			false,
+		)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+	}
+	for (const label of ["revoked", "protected"]) {
+		const f = fixture(t)
+		prepare(f)
+		let calls = 0
+		const spamJudge = async () => {
+			calls++
+			return true
+		}
+		if (label === "revoked") {
+			f.state.beforeProfile = async () => {
+				f.state.enabled = false
+			}
+			assert.equal(
+				await f.review({ ...f.input(101, "17", { message: "Звучит мило" }), spamJudge }),
+				false,
+				label,
+			)
+		} else {
+			assert.equal(
+				await f.review({ ...f.input(101, "7", { message: "Звучит мило" }), spamJudge }),
+				false,
+				label,
+			)
+		}
+		assert.equal(calls, 0, label)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []], label)
+	}
+
+	// Deterministic strong matches never call the judge.
+	{
+		const f = fixture(t)
+		f.state.firstName = "Алиса"
+		let calls = 0
+		assert.equal(
+			await f.review({
+				...f.input(101, "17", { message: "Звучит мило" }),
+				spamJudge: async () => {
+					calls++
+					return true
+				},
+			}),
+			true,
+		)
+		assert.equal(calls, 0)
+		assert.deepEqual(f.sources, ["channel"])
+	}
+})
+
+it("keeps the isolated judge working for a non-participant and across concurrent candidate reviews", async (t) => {
+	{
+		const f = fixture(t)
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.firstName = "Алиса"
+		f.state.commonChatsCount = 1
+		f.state.premium = false
+		f.state.participantError = userNotParticipant()
+		f.state.onBan = () => {
+			f.state.participantError = undefined
+		}
+		const diagnostics: string[] = []
+		assert.equal(
+			await f.review({
+				...f.input(101, "17", { message: "Звучит мило" }),
+				spamJudge: async () => true,
+				diagnose: (code) => diagnostics.push(code),
+			}),
+			true,
+		)
+		assert.equal(f.bans.length, 1)
+		assert.deepEqual(f.deletes, [[chatId.slice(4), [101], true]])
+		assert.deepEqual(f.sources, ["spam"])
+		assert.deepEqual(diagnostics, ["ban-confirmed"])
+	}
+	{
+		const f = fixture(t)
+		f.state.title = "Мой канал"
+		f.state.about = ""
+		f.state.firstName = "Алиса"
+		f.state.commonChatsCount = 1
+		f.state.premium = false
+		const gate = Promise.withResolvers<boolean>()
+		const bothStarted = Promise.withResolvers<void>()
+		let calls = 0
+		const spamJudge = async () => {
+			calls++
+			if (calls === 2) bothStarted.resolve()
+			return await gate.promise
+		}
+		const first = f.review({
+			...f.input(101, "17", { message: "Звучит мило" }),
+			spamJudge,
+		})
+		const second = f.review({
+			...f.input(102, "18", { message: "Очень красиво" }),
+			spamJudge,
+		})
+		await Promise.race([
+			bothStarted.promise,
+			new Promise((_, reject) =>
+				setTimeout(() => reject(Error("candidate judges were serialized")), 1000),
+			),
+		])
+		gate.resolve(false)
+		assert.deepEqual(await Promise.all([first, second]), [false, false])
+		assert.equal(calls, 2)
+		assert.deepEqual([f.bans, f.deletes, f.records], [[], [], []])
+		assert.deepEqual([...f.current.keys()].sort(), [101, 102])
 	}
 })
 

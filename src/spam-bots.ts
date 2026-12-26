@@ -261,3 +261,67 @@ export function spamBotProfile(input: SpamBotProfileInput): boolean {
 	if (input.commonChatsCount === 0 && !personalPhoto) risk += 1
 	return comment + name + risk >= SPAM_BOT_COMPOSITE_THRESHOLD
 }
+
+// Candidate prefilter for the isolated LLM spam-bot judge. It only decides
+// whether a comment is worth one short model request; the deterministic rules
+// above still run first and win on their own. Ordinary short replies, questions
+// and long substantive comments never reach the judge.
+const MAX_JUDGE_COMMENT_WORDS = 8
+const MAX_JUDGE_COMMENT_CHARS = 100
+
+// Generic praise/anticipation wording. These stems are deliberately narrower
+// than a sentiment list: exact template praise is already covered by
+// spamBotCommentScore >= 1, while here we only catch short generic compliments
+// ("очень красиво", "какой чудесный арт", "очень мило") that a bot may reuse.
+const GENERIC_COMMENT_CUE = new RegExp(
+	[
+		String.raw`(?<![\p{L}])(?:мил|мил(?:о|ый|ая|ое|ые|ого|ому|ым|ыми|ых|еньк\p{L}*|от\p{L}*)|красив\p{L}*|красот\p{L}*|классн\p{L}*|класс(?![\p{L}])|крут(?:о|ой|ая|ое|ые|ого|ому|ым|ыми|ых|ю|як\p{L}*)?|здоров(?:о|ск\p{L}*)?|супер(?:ск\p{L}*)?|потряс\p{L}*|восхит\p{L}*|прекрасн\p{L}*|интересн\p{L}*|обязательн\p{L}*|посмотр\p{L}*|глян\p{L}*|прочита\p{L}*|жд\p{L}*|ожидан\p{L}*|нетерпен\p{L}*|наконец(?![\p{L}])|шикар\p{L}*|невероятн\p{L}*|стильн\p{L}*|чудесн\p{L}*|великолепн\p{L}*|очаровательн\p{L}*|прелестн\p{L}*|няшн\p{L}*|лапочк\p{L}*|лучш\p{L}*|хорош(?:ий|ая|ее|ие|его|ему|им|ими|их)(?![\p{L}])|замечательн\p{L}*|идеальн\p{L}*|волшебн\p{L}*|сказочн\p{L}*|уютн\p{L}*|атмосферн\p{L}*|мощн\p{L}*|нежн\p{L}*|кайф\p{L}*|молодец\p{L}*|красав\p{L}*|шедевр\p{L}*|рекоменд\p{L}*|подпис\p{L}*|вау(?![\p{L}])|топ(?![\p{L}])|огонь(?![\p{L}])|бомба(?![\p{L}]))(?![\p{L}])`,
+		String.raw`(?<![\p{L}])(?:beautiful|amazing|awesome|gorgeous|stunning|lovely|perfect|incredible|wonderful|fantastic|great|nice|so\s+good|can'?t\s+wait|looking\s+forward\s+to|so\s+excited|excited|love\s+(?:it|this)|best\s+(?:art|post|anime))(?![\p{L}])`,
+	].join("|"),
+	"u",
+)
+
+// Soft promo/CTA vocabulary in a linked channel or bio. Explicit NSFW/VPN promo
+// is already handled by spamBotChannel; these words only make a short comment
+// on that channel worth a judge look. Common benign CTAs (bare links, "ссылка
+// в описании", "подпишись") are intentionally not listed here.
+const SUSPICIOUS_CHANNEL_CONTEXT =
+	/(?<![\p{L}])(?:промокод\p{L}*|бесплатн\p{L}*|скидк\p{L}*|заработ\p{L}*|доход\p{L}*|инвест\p{L}*|крипт\p{L}*|казино|ставк\p{L}*|букмекер\p{L}*|переход\p{L}*|заходи\p{L}*|жми(?:те)?(?![\p{L}])|халяв\p{L}*|пиши(?:те)?\s+в\s+лс)(?![\p{L}])/u
+
+function shortJudgeComment(comment: string): boolean {
+	return (
+		comment.length <= MAX_JUDGE_COMMENT_CHARS &&
+		comment.split(" ").filter(Boolean).length <= MAX_JUDGE_COMMENT_WORDS
+	)
+}
+
+/**
+ * Pure prefilter for the isolated LLM judge. True only for a non-empty comment
+ * that deterministic spamBotProfile does not already mark, and that matches one
+ * of:
+ * - spamBotCommentScore >= 1 (strong AI-like anticipation or template praise);
+ * - a short (<= 8 words, <= 100 chars), non-question comment with generic
+ *   praise/anticipation wording (covers bot-style name + generic short praise);
+ * - a short comment on a linked channel whose title/about/post or bio carries
+ *   soft promo/CTA vocabulary that the deterministic rules do not flag.
+ * Ordinary short chat ("Спасибо", "Привет", "Зайки", "Ураа", "Ебат так
+ * быстро?"), questions, concrete remarks and long substantive comments stay
+ * non-candidates. Profile-only inputs (no commentText) are never candidates.
+ */
+export function spamBotJudgeCandidate(input: SpamBotProfileInput): boolean {
+	const comment = normalize(input.commentText)
+	if (!comment) return false
+	if (spamBotProfile(input)) return false
+	if (spamBotCommentScore(comment) >= 1) return true
+	if (!shortJudgeComment(comment)) return false
+	if (!/[?？]/u.test(comment) && GENERIC_COMMENT_CUE.test(comment)) return true
+	if (input.linkedChannel === true) {
+		const context = normalize(
+			[input.channelTitle, input.channelAbout, input.channelPostText, input.bio]
+				.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+				.join("\n"),
+		)
+		if (context && SUSPICIOUS_CHANNEL_CONTEXT.test(context)) return true
+	}
+	return false
+}

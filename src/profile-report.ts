@@ -50,6 +50,7 @@ export async function inspectReportedComment(input: {
 	inDiscussion: ReturnType<typeof createCommentThreadDetector>
 	allowed: (author?: string) => boolean
 	avatar: NonNullable<PersonalChannelExtra["avatar"]>
+	spamJudge?: NonNullable<PersonalChannelExtra["spamJudge"]>
 	timeoutMs?: number
 }) {
 	const { client, accountId, ref, inDiscussion, channelId } = input
@@ -87,10 +88,14 @@ export async function inspectReportedComment(input: {
 		)
 			return unavailable
 		let source: PersonalChannelSource | undefined
+		const spamJudge = input.spamJudge
 		const verdict = await readPersonalChannel(client, accountId, author, {
 			comment: { chatId: ref.chatId, message: m },
 			bio: true,
 			avatar: async (user) => (allowed(author) ? input.avatar(user) : "unknown"),
+			spamJudge: spamJudge
+				? async (facts) => (allowed(author) ? spamJudge(facts) : false)
+				: undefined,
 			onSource: (value) => {
 				source = value
 			},

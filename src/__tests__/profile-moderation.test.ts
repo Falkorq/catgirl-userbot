@@ -385,6 +385,39 @@ it("deletes a non-participant comment without recording a ban when EditBanned al
 	])
 })
 
+it("reviews a second non-participant comment while the first delete-only review is in flight", async (t) => {
+	const f = fixture(t)
+	f.state.participantError = userNotParticipant()
+	f.state.banError = userNotParticipant()
+	const entered = Promise.withResolvers<void>()
+	const gate = Promise.withResolvers<void>()
+	let first = true
+	f.state.beforeProfile = async () => {
+		if (!first) return
+		first = false
+		entered.resolve()
+		await gate.promise
+	}
+	const firstComment = f.input(101)
+	const secondComment = f.input(102, "17", { message: "второй спам" })
+	const firstRun = f.review(firstComment)
+	await entered.promise
+	const secondRun = f.review(secondComment)
+	gate.resolve()
+	assert.deepEqual(await Promise.all([firstRun, secondRun]), [true, true])
+	assert.equal(f.profiles(), 2)
+	assert.equal(f.calls.filter((c) => c === "channels.EditBanned").length, 2)
+	assert.deepEqual(f.deletes, [
+		[chatId.slice(4), [101], true],
+		[chatId.slice(4), [102], true],
+	])
+	assert.deepEqual(f.records, [
+		["delete", 101],
+		["delete", 102],
+	])
+	assert.deepEqual([...f.current.keys()], [])
+})
+
 it("does not repeat an uncertain delete or claim a ban when banning a non-participant was rejected", async (t) => {
 	const f = fixture(t)
 	f.state.participantError = userNotParticipant()
@@ -412,6 +445,8 @@ it("keeps unrelated participant lookup failures for marked comments as failures"
 	for (const [label, error, expected] of [
 		["network", Error("network"), "participant-failed"],
 		["flood", Object.assign(Error("FLOOD_WAIT_10"), { seconds: 10 }), "rate-limit"],
+		["missing code", Error("USER_NOT_PARTICIPANT"), "participant-failed"],
+		["missing code prefix", Error("400: USER_NOT_PARTICIPANT"), "participant-failed"],
 		["wrong code", rpcError(403, "USER_NOT_PARTICIPANT"), "participant-failed"],
 		["other RPC", rpcError(400, "USER_NOT_FOUND"), "participant-failed"],
 	] as const) {

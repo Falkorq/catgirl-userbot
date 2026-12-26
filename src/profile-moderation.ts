@@ -27,7 +27,7 @@ function isUserNotParticipant(error: unknown): boolean {
 		errorMessage?: unknown
 		message?: unknown
 	}
-	if (code !== undefined && code !== 400) return false
+	if (code !== 400) return false
 	if (errorMessage !== undefined)
 		return typeof errorMessage === "string" && errorMessage === "USER_NOT_PARTICIPANT"
 	return (
@@ -35,6 +35,8 @@ function isUserNotParticipant(error: unknown): boolean {
 		(message === "USER_NOT_PARTICIPANT" || /^400:\s*USER_NOT_PARTICIPANT(?:\s|$)/u.test(message))
 	)
 }
+
+const NOT_APPLICABLE = Symbol("cached-outcome-not-applicable")
 
 type Review = {
 	client: TelegramClient
@@ -125,12 +127,15 @@ export function createProfileModerator(now = Date.now) {
 		}
 		return result
 	}
-	async function cachedOutcome(p: Review, key: string): Promise<boolean | undefined> {
+	async function cachedOutcome(
+		p: Review,
+		key: string,
+	): Promise<boolean | undefined | typeof NOT_APPLICABLE> {
 		const cached = recent.get(key)
 		if (!cached || cached.until <= now()) return
 		// A delete-only outcome belongs to that exact comment; another comment
-		// from the same non-participant must still be reviewed on its own.
-		if (cached.onlyForId !== undefined && cached.onlyForId !== p.message.id) return
+		// from the same non-participant must fall through to its own review.
+		if (cached.onlyForId !== undefined && cached.onlyForId !== p.message.id) return NOT_APPLICABLE
 		if (
 			cached.confirmedId &&
 			cached.confirmedId !== p.message.id &&
@@ -138,6 +143,12 @@ export function createProfileModerator(now = Date.now) {
 		)
 			await remove(p, false)
 		return cached.handled
+	}
+	async function afterPrior(p: Review, key: string, prior: Promise<boolean>) {
+		const outcome = await prior
+		const cached = await cachedOutcome(p, key)
+		if (cached === NOT_APPLICABLE) return
+		return cached ?? outcome
 	}
 	async function review(p: Review, key: string) {
 		const { client, chatId, accountId, senderId, message: m, spam } = p
@@ -287,11 +298,11 @@ export function createProfileModerator(now = Date.now) {
 		const key = [p.accountId, chatId, senderId].join(":")
 		const prior = busy.get(key)
 		if (prior) {
-			const outcome = await prior
-			return (await cachedOutcome(p, key)) ?? outcome
+			const outcome = await afterPrior(p, key, prior)
+			if (outcome !== undefined) return outcome
 		}
 		const cachedBefore = await cachedOutcome(p, key)
-		if (cachedBefore !== undefined) return cachedBefore
+		if (cachedBefore !== undefined && cachedBefore !== NOT_APPLICABLE) return cachedBefore
 		if (now() < resume) {
 			p.diagnose?.("backoff")
 			return false
@@ -303,15 +314,15 @@ export function createProfileModerator(now = Date.now) {
 		try {
 			const raced = busy.get(key)
 			if (raced) {
-				const outcome = await raced
-				return (await cachedOutcome(p, key)) ?? outcome
+				const outcome = await afterPrior(p, key, raced)
+				if (outcome !== undefined) return outcome
 			}
 			const cachedAfter = await cachedOutcome(p, key)
-			if (cachedAfter !== undefined) return cachedAfter
+			if (cachedAfter !== undefined && cachedAfter !== NOT_APPLICABLE) return cachedAfter
 			const racedAgain = busy.get(key)
 			if (racedAgain) {
-				const outcome = await racedAgain
-				return (await cachedOutcome(p, key)) ?? outcome
+				const outcome = await afterPrior(p, key, racedAgain)
+				if (outcome !== undefined) return outcome
 			}
 			if (now() < resume) {
 				p.diagnose?.("backoff")
